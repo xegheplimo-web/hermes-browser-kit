@@ -32,3 +32,19 @@ One entry per binding decision. Newest at the bottom. Frozen interfaces/names ch
 
 - `install-bhkit.ps1` takes additive `-SourceDir <dir>` (default `<repo>/kit`) so its acceptance test
   can run pre-merge against a stub source dir; default behavior unchanged.
+
+## D-007 (2026-10-11) — mouse input on backgrounded tabs (T-201 finding)
+
+- `Input.dispatchMouseEvent` type=mouseMoved/mouseWheel NEVER ack on Chrome 154 + the daemon's
+  backgrounded dedicated tab (~5s IPC timeout; unblocks only if the tab is activated, which would
+  steal the user's focus). mousePressed/mouseReleased (`button="left"`, `clickCount=1`) answer
+  ~20ms and are the ONLY sanctioned mouse primitives: bhkit click = press→release only (same as
+  the proven `click_at_xy`). Harness `scroll()` (mouseWheel) is likewise unusable on background
+  tabs — use JS `scrollIntoView`/`scrollTo` everywhere (T-204 guidance).
+
+## D-008 (2026-10-11) — native paths for BH_* env vars
+
+- `scripts/bhkit-run.sh` normalizes the repo path via `pwd -W` (native `E:/...`). bhkit normalizes
+  internally too, but browser_harness internals do NOT — always pass native paths (never `/e/...`)
+  in BH_AGENT_WORKSPACE / BH_KIT_ROOT / BH_WORKSPACE or harness workspace resolution leaks to
+  `E:\e\...` (observed; cleaned).

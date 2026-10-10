@@ -2,3 +2,8 @@ agent_logs/
 .serena/
 _sandbox/
 *.log
+__pycache__/
+*.pyc
+.bh-workspace/
+_scratch_ws/
+.devin/
