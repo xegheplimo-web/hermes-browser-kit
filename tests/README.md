@@ -72,3 +72,87 @@ Exit code 0 + stdout `VERIFY_SITE OK (n=11)` = all checks passed. Any failure pr
 - `#sticky-overlay` — fixed 50 px overlay (z-index 9999) deliberately covering `#overlay-btn` (~30 px from top): naive click hits the overlay; scroll-then-click succeeds.
 - `POST /upload` — echoes `{"ok":true,"name":<file name>,"size":<bytes>}`.
 - `GET /downloads/report.csv` — `text/csv` with `Content-Disposition: attachment; filename="report.csv"`.
+
+## Regression (T-204)
+
+`scripts/regression.sh` (run from the repo root) is the M1 gate: it runs the
+whole chain in order, prints one `== STEP n: <name> ==` banner per step, keeps
+going after a failure, and ends with a `STEP n: PASS/FAIL` table plus
+`REGRESSION OK` / `REGRESSION FAILED`. The exit code is 0 only when every step
+passes.
+
+| Step | What it runs | Pass criteria |
+|------|--------------|---------------|
+| 1 | `py_compile kit/bhkit/*.py` (pinned venv python) | `PY_COMPILE_OK` |
+| 2 | `bash scripts/bhkit-run.sh kit/bhkit/selftest.py bhkit-core` | exit 0 + `SELFTEST OK` + `--- 13/13 cases passed ---` |
+| 3 | starts `tests/site/server.py` in the background, polls both ports (curl, ≤10 s) | `LISTENING 8811/8812` |
+| 4 | `bash scripts/bhkit-run.sh tests/verify_site.py bhkit-site` | exit 0 + `VERIFY_SITE OK (n=11)` |
+| 5 | `bash scripts/bhkit-run.sh tests/verify_bhkit_site.py bhkit-e2e` | exit 0 + `BHKIT_SITE OK (n=11)` |
+| 6 | kills the exact server PID (an EXIT `trap` is the safety net) and re-checks both ports | `ports 8811/8812 free` |
+| 7 | summary table + exit code | `REGRESSION OK` |
+
+Expected output of a green run (abridged):
+
+```bash
+== preflight: ports 8811/8812 must be free ==
+ports 8811/8812 free
+
+== STEP 1: py_compile kit/bhkit/*.py ==
+PY_COMPILE_OK
+
+== STEP 2: bhkit selftest (expect 13/13) ==
+c1_wait_until_truthy        PASS
+... (13 case lines) ...
+--- 13/13 cases passed ---
+SELFTEST OK
+
+== STEP 3: start test site :8811/:8812 ==
+server pid=12345
+LISTENING 8811/8812 (pid 12345)
+
+== STEP 4: verify_site (raw helpers) ==
+OK step1-load
+... (11 step lines) ...
+VERIFY_SITE OK (n=11)
+
+== STEP 5: verify_bhkit_site (bhkit E2E) ==
+OK b1-load
+... (11 case lines) ...
+     trace: 40 valid JSON lines; actions=['click', 'find', 'get_state', ...]
+BHKIT_SITE OK (n=11)
+
+== STEP 6: stop test site + port check ==
+server pid=12345 stopped
+ports 8811/8812 free
+
+== SUMMARY ==
+STEP 1: PASS — py_compile kit/bhkit/*.py (exit 0)
+STEP 2: PASS — bhkit selftest (expect 13/13) (exit 0)
+STEP 3: PASS — start test site :8811/:8812 (exit 0)
+STEP 4: PASS — verify_site (raw helpers) (exit 0)
+STEP 5: PASS — verify_bhkit_site (bhkit E2E) (exit 0)
+STEP 6: PASS — stop test site + port check (exit 0)
+STEP 7: PASS — summary + exit code (all 6 run steps green)
+steps passed: 7 / 7
+REGRESSION OK
+```
+
+Notes:
+
+- The bhkit action trace (`$BH_AGENT_WORKSPACE/bhkit-actions.jsonl`, one JSON
+  line per public action) grows during step 5; case `b10-trace` asserts ≥10
+  valid JSON lines including the `wait_until` / `click` / `type_into` actions.
+- **Ports busy:** the preflight refuses to run when 8811/8812 are already
+  occupied — it reports the owning PID (and process name) and exits 1 WITHOUT
+  starting the server and WITHOUT killing the unknown process:
+
+  ```bash
+  regression.sh: ports must be free at start — refusing to run:
+    8811 owned by PID 12345 (python.exe)
+    unknown processes are NOT killed — free the ports manually
+  REGRESSION ABORTED (preflight) — no step was run
+  ```
+
+- **Idempotent:** a second `bash scripts/regression.sh` right after a green run
+  produces the same result — step 6 kills the exact PID it started and verifies
+  both ports are free again, so nothing leaks between runs.
