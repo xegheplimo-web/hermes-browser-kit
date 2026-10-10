@@ -4,6 +4,7 @@ try:
     _lib = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "hermes", "lib")
     if _lib not in sys.path:
         sys.path.insert(0, _lib)
+    import bhkit  # noqa: F401  (bind module name so `bhkit.<fn>` works too)
     from bhkit import *  # noqa: F401,F403
     print("bhkit ready", getattr(__import__("bhkit"), "__version__", "?"))
 except Exception as _e:  # never break a browser_exec call
