@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>T-202 popup</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<h2>popup window</h2>
+<button id="popup-btn">popup btn</button>
+<ul id="popup-log"></ul>
+<script>
+document.getElementById("popup-btn").addEventListener("click", function () {
+  var li = document.createElement("li");
+  li.textContent = "EV|popup-btn|ok";
+  document.getElementById("popup-log").appendChild(li);
+});
+</script>
+</body>
+</html>
