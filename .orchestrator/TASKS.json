@@ -2,7 +2,7 @@
   "meta": {
     "project": "hermes-browser-kit",
     "updated": "2026-10-11",
-    "milestone": "M0",
+    "milestone": "M1",
     "worktrees_root": "E:/hermes-browser-kit-worktrees",
     "prompts_root": "E:/hermes-browser-kit-worktrees/_prompts",
     "status_legend": ["queued", "dispatched", "in_progress", "verifying", "done", "blocked", "failed"]
@@ -47,15 +47,21 @@
       "card": "E:/hermes-browser-kit-worktrees/_prompts/T-203.md",
       "scope": ["bootstrap/**", "scripts/install-bhkit.ps1", "docs/KIT.md", "README.md", "agent_logs/T-203_result.json"],
       "deps": []
+    },
+    {
+      "id": "T-204",
+      "title": "integrated regression: bhkit-API E2E on the test site + ops runner (scripts/regression.sh)",
+      "agent": "cline",
+      "model": "longcat-2.5-preview-free",
+      "status": "in_progress",
+      "worktree": "E:/hermes-browser-kit-worktrees/T-204",
+      "branch": "task/T-204-integrated-regression",
+      "card": "E:/hermes-browser-kit-worktrees/_prompts/T-204.md",
+      "scope": ["tests/verify_bhkit_site.py", "scripts/regression.sh", "tests/README.md", "agent_logs/T-204_result.json"],
+      "deps": ["T-201", "T-202"]
     }
   ],
   "backlog": [
-    {
-      "id": "T-204",
-      "title": "bhkit ops (upload/download/network/popup/frame/shadow/canvas) + integrated regression over the test site",
-      "agent": "cline",
-      "deps": ["T-201", "T-202"]
-    },
     {
       "id": "T-205",
       "title": "Hermes live acceptance: deploy via installer + real-site run + skill browser-control update",

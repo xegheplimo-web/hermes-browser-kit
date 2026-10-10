@@ -7,10 +7,12 @@ browser_harness 0.1.13. Single-user machine: capability/speed/reliability over e
 **Repo**: `E:\hermes-browser-kit` · **Worktrees**: `E:\hermes-browser-kit-worktrees\<TASK-ID>`
 
 ## Current milestone
-**M0 — kit skeleton** (seeded 2026-10-11): bhkit core (frozen API §2) + test site (§3) + bootstrap
-installer (§4) implemented, each verified by Hermes with live harness runs.
-Exit criteria: T-201 selftest all-PASS live · T-202 site served + verify_site green · T-203 installer
-idempotent + template import-safe; all merged to main.
+**M1 — integrated regression + ops** (2026-10-11). M0 CLOSED: all 3 tasks verified by Hermes with
+live runs + merged (T-201 `2ebf9f3` · T-202 `8b2769c` salvaged · T-203 `d3e0851`).
+M1 scope: bhkit-API E2E on the test site + a single ops runner (`scripts/regression.sh`) → T-204;
+then T-205 Hermes live acceptance (installer deploy + real-site run + skill `browser-control` update).
+Exit criteria: `bash scripts/regression.sh` all-PASS + idempotent on main; bhkit deployed + used in a
+real task end-to-end.
 
 ## Completed
 - 2026-10-11 — recon: browser_harness 0.1.13 source read (daemon/helpers/recorder/run); standalone
@@ -19,12 +21,13 @@ idempotent + template import-safe; all merged to main.
 - 2026-10-11 — workspace created, control plane seeded, INTERFACES frozen (§1–§4, freeze record).
 
 ## In progress
-- M0 wave: T-201 (devin) ∥ T-202 (cline) ∥ T-203 (opencode) — dispatched 2026-10-11.
+- T-204 (cline): integrated regression — bhkit-API E2E (`tests/verify_bhkit_site.py`) + ops runner
+  (`scripts/regression.sh`) on the merged M0 main — dispatched 2026-10-11.
 
 ## Next up
-- T-204 (M1): bhkit ops (upload/download/network/popup/frame/shadow/canvas) + integrated regression.
-- T-205 (M1): Hermes live acceptance (deploy + real-site run) + skill browser-control update.
-- Optional T-206: Playwright sidecar spike — decision deferred to M1.
+- T-205 (M1): Hermes live acceptance (installer deploy to %LOCALAPPDATA%\hermes\lib + agent_helpers
+  bootstrap in a workspace + real-site run) + skill `browser-control` update.
+- Optional T-206: Playwright sidecar spike — decision deferred to M1 close.
 
 ## Blocked
 - none
