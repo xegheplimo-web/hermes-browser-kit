@@ -33,14 +33,19 @@ One entry per binding decision. Newest at the bottom. Frozen interfaces/names ch
 - `install-bhkit.ps1` takes additive `-SourceDir <dir>` (default `<repo>/kit`) so its acceptance test
   can run pre-merge against a stub source dir; default behavior unchanged.
 
-## D-007 (2026-10-11) — mouse input on backgrounded tabs (T-201 finding)
+## D-007 (2026-10-11) — mouse input on backgrounded tabs (T-201 + T-202 findings)
 
 - `Input.dispatchMouseEvent` type=mouseMoved/mouseWheel NEVER ack on Chrome 154 + the daemon's
-  backgrounded dedicated tab (~5s IPC timeout; unblocks only if the tab is activated, which would
-  steal the user's focus). mousePressed/mouseReleased (`button="left"`, `clickCount=1`) answer
-  ~20ms and are the ONLY sanctioned mouse primitives: bhkit click = press→release only (same as
-  the proven `click_at_xy`). Harness `scroll()` (mouseWheel) is likewise unusable on background
-  tabs — use JS `scrollIntoView`/`scrollTo` everywhere (T-204 guidance).
+  backgrounded dedicated tab (~5s IPC timeout). mousePressed/mouseReleased (`button="left"`,
+  `clickCount=1`) answer ~20ms — press→release only; harness `scroll()` (mouseWheel) likewise
+  unusable → JS `scrollIntoView`/`scrollTo` everywhere (T-204 guidance).
+- T-202 live A/B/C on the real site (http://127.0.0.1:8811): coordinate press→release on the
+  hidden daemon tab is sent but the page does NOT receive the click; after
+  `activate_tab(current_tab())` the identical click lands. `tests/verify_site.py` activates the tab
+  once after goto. (T-201's data:-URL selftest passed clicks while hidden — divergence not
+  isolated; **activate-before-click is the sanctioned practice for real-site runs**.)
+  Note: activate_tab only switches the active tab inside the debug Chrome window — it does not
+  steal OS focus.
 
 ## D-008 (2026-10-11) — native paths for BH_* env vars
 
