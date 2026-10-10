@@ -21,12 +21,12 @@ real task end-to-end.
 - 2026-10-11 — workspace created, control plane seeded, INTERFACES frozen (§1–§4, freeze record).
 
 ## In progress
-- T-204 (cline): integrated regression — bhkit-API E2E (`tests/verify_bhkit_site.py`) + ops runner
-  (`scripts/regression.sh`) on the merged M0 main — dispatched 2026-10-11.
+- none (T-204 merged `ebe42a8`; M1 exit criteria: regression all-PASS + idempotent on main — DONE.
+  Remaining M1 item: T-205 live acceptance by Hermes.)
 
 ## Next up
-- T-205 (M1): Hermes live acceptance (installer deploy to %LOCALAPPDATA%\hermes\lib + agent_helpers
-  bootstrap in a workspace + real-site run) + skill `browser-control` update.
+- T-205 (M1, Hermes): live acceptance — installer deploy to %LOCALAPPDATA%\hermes\lib + agent_helpers
+  bootstrap in a workspace + real-site run via bhkit + skill `browser-control` update.
 - Optional T-206: Playwright sidecar spike — decision deferred to M1 close.
 
 ## Blocked
