@@ -11,8 +11,9 @@ browser_harness 0.1.13. Single-user machine: capability/speed/reliability over e
 live runs + merged (T-201 `2ebf9f3` · T-202 `8b2769c` salvaged · T-203 `d3e0851`).
 M1 scope: bhkit-API E2E on the test site + a single ops runner (`scripts/regression.sh`) → T-204;
 then T-205 Hermes live acceptance (installer deploy + real-site run + skill `browser-control` update).
-Exit criteria: `bash scripts/regression.sh` all-PASS + idempotent on main; bhkit deployed + used in a
-real task end-to-end.
+Exit criteria MET (2026-10-11): `bash scripts/regression.sh` 7/7 all-PASS + idempotent on main;
+bhkit deployed (installer) + real-site run + browser_exec auto-import — all live-verified.
+**M1 CLOSED.**
 
 ## Completed
 - 2026-10-11 — recon: browser_harness 0.1.13 source read (daemon/helpers/recorder/run); standalone
@@ -21,13 +22,12 @@ real task end-to-end.
 - 2026-10-11 — workspace created, control plane seeded, INTERFACES frozen (§1–§4, freeze record).
 
 ## In progress
-- none (T-204 merged `ebe42a8`; M1 exit criteria: regression all-PASS + idempotent on main — DONE.
-  Remaining M1 item: T-205 live acceptance by Hermes.)
+- none — M1 COMPLETE (T-205 acceptance passed 2026-10-11: deploy + real-site run + browser_exec
+  bootstrap, all live).
 
 ## Next up
-- T-205 (M1, Hermes): live acceptance — installer deploy to %LOCALAPPDATA%\hermes\lib + agent_helpers
-  bootstrap in a workspace + real-site run via bhkit + skill `browser-control` update.
-- Optional T-206: Playwright sidecar spike — decision deferred to M1 close.
+- T-206 (optional, backlog): Playwright sidecar spike — revisit only if a real task needs
+  Playwright-only APIs (bhkit covers CDP flows).
 
 ## Blocked
 - none

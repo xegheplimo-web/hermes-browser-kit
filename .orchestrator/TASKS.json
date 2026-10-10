@@ -60,6 +60,15 @@
       "card": "E:/hermes-browser-kit-worktrees/_prompts/T-204.md",
       "scope": ["tests/verify_bhkit_site.py", "scripts/regression.sh", "tests/README.md", "agent_logs/T-204_result.json"],
       "deps": ["T-201", "T-202"]
+    },
+    {
+      "id": "T-205",
+      "title": "Hermes live acceptance: deploy via installer + real-site run + skill browser-control update",
+      "agent": "hermes",
+      "status": "done",
+      "verified": "2026-10-11 live: installer x2 idempotent; REAL_SITE_OK exit 0 (example.com + IANA click via deployed lib); browser_exec auto-import live; template fix 730ff53; skill v1.4.0",
+      "scope": ["scripts/install-bhkit.ps1 (run)", "%LOCALAPPDATA%/hermes/lib/bhkit (deploy)", "bootstrap/agent_helpers_template.py", "skill: browser-control"],
+      "deps": ["T-201", "T-202", "T-203", "T-204"]
     }
   ],
   "backlog": [
