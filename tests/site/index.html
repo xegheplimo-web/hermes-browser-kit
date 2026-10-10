@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>T-202 test site</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<h1>T-202 adversarial test site</h1>
+
+<div id="panel">
+  <button id="btn-rerender">rerender panel</button>
+  <button id="btn-text">Save changes</button>
+</div>
+
+<iframe id="iframe-same" src="/frames/child.html" title="same-origin child"></iframe>
+<iframe id="iframe-cross" src="http://127.0.0.1:8812/partner.html" title="cross-origin partner"></iframe>
+
+<div id="shadow-open-host"></div>
+<div id="shadow-closed-host"></div>
+
+<canvas id="canvas-btn" width="200" height="80" title="Canvas OK"></canvas>
+
+<div>
+  <input type="file" id="upload-visible">
+  <input type="file" id="upload-hidden">
+</div>
+
+<div>
+  <a id="link-blob-download" download="hello.txt">blob download</a>
+  <a id="link-server-download" href="/downloads/report.csv" download="report.csv">server download</a>
+</div>
+
+<button id="btn-popup">open popup</button>
+<button id="btn-alert">alert</button>
+<button id="btn-toast">toast</button>
+
+<div id="slow-region">loading…</div>
+
+<button id="overlay-btn">overlay target</button>
+
+<div id="sticky-overlay"></div>
+
+<ul id="log"></ul>
+
+<script src="/app.js"></script>
+</body>
+</html>

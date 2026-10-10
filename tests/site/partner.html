@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>T-202 cross-origin partner</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<h2>cross-origin partner (8812)</h2>
+<input id="partner-input" type="text" placeholder="partner input">
+<button id="partner-btn">partner btn</button>
+<ul id="partner-log"></ul>
+<script>
+document.getElementById("partner-btn").addEventListener("click", function () {
+  var li = document.createElement("li");
+  li.textContent = "EV|partner-btn|ok";
+  document.getElementById("partner-log").appendChild(li);
+});
+</script>
+</body>
+</html>

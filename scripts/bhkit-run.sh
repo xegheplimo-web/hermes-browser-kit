@@ -6,7 +6,9 @@ set -euo pipefail
 
 CODE="${1:?usage: bhkit-run.sh <code-file> [daemon-name]}"
 NAME="${BH_DAEMON:-${2:-bhkit}}"
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Normalize to a NATIVE (Windows) path: git-bash pwd returns '/e/...' which native
+# Windows python resolves to 'E:\e\...' (stray tree leak, T-201 finding).
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && { pwd -W 2>/dev/null || pwd; })"
 
 # Pinned browser-harness venv (Hermes install). Fallback: first discovered venv.
 VP="${BH_PYTHON:-C:/Users/atton/AppData/Local/hermes/installs/6e6d900815cdde0a/environments/c8665f59091846f3a5576e2fe8255c49/venv/Scripts/python.exe}"
