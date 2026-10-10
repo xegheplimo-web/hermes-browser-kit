@@ -1,0 +1,68 @@
+{
+  "meta": {
+    "project": "hermes-browser-kit",
+    "updated": "2026-10-11",
+    "milestone": "M0",
+    "worktrees_root": "E:/hermes-browser-kit-worktrees",
+    "prompts_root": "E:/hermes-browser-kit-worktrees/_prompts",
+    "status_legend": ["queued", "dispatched", "in_progress", "verifying", "done", "blocked", "failed"]
+  },
+  "tasks": [
+    {
+      "id": "T-201",
+      "title": "bhkit core (runtime foundation): wait/resolve/click/type + trace + selftest",
+      "agent": "devin",
+      "model": "default (SWE-2)",
+      "status": "queued",
+      "worktree": "E:/hermes-browser-kit-worktrees/T-201",
+      "branch": "task/T-201-bhkit-core",
+      "card": "E:/hermes-browser-kit-worktrees/_prompts/T-201.md",
+      "scope": ["kit/bhkit/**", "agent_logs/T-201_result.json"],
+      "deps": []
+    },
+    {
+      "id": "T-202",
+      "title": "adversarial test site (8811/8812) + verify_site harness check",
+      "agent": "cline",
+      "model": "longcat-2.5-preview-free",
+      "status": "queued",
+      "worktree": "E:/hermes-browser-kit-worktrees/T-202",
+      "branch": "task/T-202-test-site",
+      "card": "E:/hermes-browser-kit-worktrees/_prompts/T-202.md",
+      "scope": ["tests/**", "agent_logs/T-202_result.json"],
+      "deps": []
+    },
+    {
+      "id": "T-203",
+      "title": "bootstrap template + install-bhkit.ps1 + docs (KIT.md, README)",
+      "agent": "opencode",
+      "model": "opencode/muse-spark-1.3-contributor-free",
+      "status": "queued",
+      "worktree": "E:/hermes-browser-kit-worktrees/T-203",
+      "branch": "task/T-203-bootstrap",
+      "card": "E:/hermes-browser-kit-worktrees/_prompts/T-203.md",
+      "scope": ["bootstrap/**", "scripts/install-bhkit.ps1", "docs/KIT.md", "README.md", "agent_logs/T-203_result.json"],
+      "deps": []
+    }
+  ],
+  "backlog": [
+    {
+      "id": "T-204",
+      "title": "bhkit ops (upload/download/network/popup/frame/shadow/canvas) + integrated regression over the test site",
+      "agent": "cline",
+      "deps": ["T-201", "T-202"]
+    },
+    {
+      "id": "T-205",
+      "title": "Hermes live acceptance: deploy via installer + real-site run + skill browser-control update",
+      "agent": "hermes",
+      "deps": ["T-204", "T-203"]
+    },
+    {
+      "id": "T-206",
+      "title": "Playwright sidecar spike (connect_over_cdp, per-task attach) — optional",
+      "agent": "tbd",
+      "deps": ["T-205"]
+    }
+  ]
+}
