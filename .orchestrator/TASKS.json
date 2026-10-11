@@ -100,6 +100,18 @@
       "status": "done",
       "verified": "2026-10-12 live: lib 0.3.0 + global seed unit-check + browser_exec auto-import banner (bhkit ready 0.3.0); installer -GlobalHelpers; skill v1.6.0 + references/case-recipes.md",
       "deps": ["T-207"]
+    },
+    {
+      "id": "T-209",
+      "title": "M2 (Milestone C): observability — task manifest + artifact refs + redaction + offline trace inspector",
+      "agent": "tbd",
+      "deps": ["T-207"]
+    },
+    {
+      "id": "T-210",
+      "title": "M2: bounded network interception (pause/continue/fulfill with auto-continue) — capture only today (net_events)",
+      "agent": "tbd",
+      "deps": ["T-207"]
     }
   ]
 }

@@ -32,6 +32,8 @@ canvas_click / net_events / net_wait; bhkit 0.3.0; selftest 21/21 + E2E 21/21 + 
   global bootstrap seed + skill `browser-control` v1.6.0).
 
 ## Next up
+- T-209 (M2/Milestone C): observability — manifest + artifacts + redaction + offline trace inspector.
+- T-210 (M2): bounded network interception (pause/continue/fulfill) — capture only today.
 - T-206 (optional, backlog): Playwright sidecar spike — revisit only if a real task needs
   Playwright-only APIs (bhkit covers CDP flows).
 
