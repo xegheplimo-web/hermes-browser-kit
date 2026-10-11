@@ -22,8 +22,19 @@ from .core import (
     wait_stable,
     wait_until,
 )
+from .ops import (
+    canvas_click,
+    download,
+    frame_eval,
+    net_events,
+    net_wait,
+    shadow_click,
+    shadow_query,
+    upload,
+    wait_for_tab,
+)
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "BhkitError",
@@ -39,4 +50,13 @@ __all__ = [
     "type_into",
     "read_text",
     "get_state",
+    "upload",
+    "download",
+    "wait_for_tab",
+    "frame_eval",
+    "shadow_query",
+    "shadow_click",
+    "canvas_click",
+    "net_events",
+    "net_wait",
 ]

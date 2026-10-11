@@ -2,7 +2,8 @@
 
 hermes-browser-kit provides `bhkit`, a pure-CDP helper library over
 browser-harness for Hermes browser control: small verified primitives
-(wait/find/click/type/state), a JSONL action trace, and a workspace bootstrap
+(wait/find/click/type/state), M1 ops (upload/download/popups/frames/shadow
+DOM/canvas/network), a JSONL action trace, and a workspace bootstrap
 so agent snippets can `import bhkit` without ever breaking a run.
 
 ## Quickstart

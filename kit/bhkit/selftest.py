@@ -35,10 +35,15 @@ from bhkit import (  # noqa: E402
     WaitTimeout,
     click,
     click_text,
+    download,
     find,
     get_state,
     read_text,
+    shadow_click,
+    shadow_query,
     type_into,
+    upload,
+    wait_for_tab,
     wait_gone,
     wait_stable,
     wait_until,
@@ -96,6 +101,59 @@ _PAGE_GONE = """<!doctype html><html><body>
 <div id="tmp">transient</div>
 <script>setTimeout(function(){var e=document.getElementById('tmp');if(e)e.remove();},400);</script>
 </body></html>"""
+
+# Covered-center page: #cov is a fixed button sitting under a taller fixed
+# overlay (z-index 9 > 1) — elementFromPoint at its center never reaches it and
+# scrollIntoView cannot help (both fixed). #s2 is an SVG at 0x0: zero-size box,
+# and SVG elements have no .click() — the synthetic pointer path must handle both.
+_PAGE_COVERED = """<!doctype html><html><body style="margin:0">
+<div style="position:fixed;top:0;left:0;right:0;height:120px;z-index:9;background:rgba(0,0,0,0.02)"></div>
+<button id="cov" onclick="window._cov=(window._cov||0)+1"
+        style="position:fixed;top:40px;left:30px;z-index:1">Covered me</button>
+<svg id="s2" width="0" height="0"></svg>
+<script>
+document.getElementById('s2').addEventListener('click',function(){window._sfired=1;});
+</script>
+</body></html>"""
+
+# M1 upload page: a visible input, a hidden input, and a hidden input wrapped
+# in a <label> (the classic custom-button pattern). Each change handler records
+# the received filename so the case can assert the page really saw it.
+_PAGE_UPLOAD = """<!doctype html><html><body style="margin:40px">
+<input id="uf" type="file" onchange="window._un=(this.files[0]||{}).name||''">
+<input id="uh" type="file" style="display:none" onchange="window._hn=(this.files[0]||{}).name||''">
+<label id="lab">pick<input id="ui" type="file" style="display:none"></label>
+</body></html>"""
+
+# M1 shadow page (static test fixture — innerHTML carries only literal markup,
+# no user input): open + closed roots, each with a button that bumps a page
+# global (same JS realm — reachable from inside a closed root too).
+_PAGE_SHADOW = """<!doctype html><html><body style="margin:40px">
+<div id="so-host"></div><div id="sc-host"></div>
+<script>
+(function(){
+  var so=document.getElementById('so-host').attachShadow({mode:'open'});
+  so.innerHTML='<button id="so-b">open btn</button>';
+  so.getElementById('so-b').addEventListener('click',function(){window._so=(window._so||0)+1;});
+  var sc=document.getElementById('sc-host').attachShadow({mode:'closed'});
+  sc.innerHTML='<button id="sc-b">closed btn</button>';
+  sc.getElementById('sc-b').addEventListener('click',function(){window._sc=(window._sc||0)+1;});
+})();
+</script></body></html>"""
+
+# M1 download page: clicking #dl creates a blob URL + a temporary anchor with
+# download="hello.txt" and clicks it (the same pattern the T-202 site uses).
+_PAGE_DL = """<!doctype html><html><body style="margin:40px">
+<a id="dl" href="#" download="hello.txt">blob dl</a>
+<script>
+document.getElementById('dl').addEventListener('click',function(e){
+  e.preventDefault();
+  var b=new Blob(['hello from bhkit blob'],{type:'text/plain'});
+  var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='hello.txt';
+  document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},1000);
+});
+</script></body></html>"""
 
 
 def run_selftest():
@@ -211,6 +269,95 @@ def run_selftest():
             missing = need - set(row)
             assert not missing, f"{missing} in {ln[:120]}"
 
+    def c14_covered_fallback():
+        # Old behavior: the real mouse click landed on the overlay (no handler)
+        # and the verify never became true -> VerifyFailed. New behavior: the
+        # covered center is detected via elementFromPoint and the click is
+        # synthesized on the target (via="js", covered=True).
+        _go(_PAGE_COVERED)
+        res = click("#cov", verify="window._cov>=1")
+        assert res["ok"], res
+        assert res["via"] == "js", res
+        assert res.get("covered") is True, res
+        assert _h().js("window._cov||0") >= 1
+
+    def c15_svg_zero_box():
+        # Zero-size SVG: no box for a mouse click and no .click() method —
+        # bhActivate must dispatch the synthetic pointer/mouse sequence
+        # without raising (old code: TypeError "e.click is not a function").
+        _go(_PAGE_COVERED)
+        res = click("#s2", verify="window._sfired===1")
+        assert res["ok"], res
+        assert res.get("via") == "js", res
+
+    def c16_upload_visible():
+        import tempfile
+        _go(_PAGE_UPLOAD)
+        d = tempfile.mkdtemp(prefix="bhkit-selftest-")
+        p = os.path.join(d, "bhkit-up.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("hello upload")
+        res = upload("#uf", p)
+        assert res["ok"] and res["files"] == ["bhkit-up.txt"], res
+        # the page's change handler must have run with the same name
+        assert _h().js("window._un") == "bhkit-up.txt"
+
+    def c17_upload_label_hidden():
+        import tempfile
+        _go(_PAGE_UPLOAD)
+        d = tempfile.mkdtemp(prefix="bhkit-selftest-")
+        p = os.path.join(d, "bhkit-lab.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("hello label")
+        # target = the wrapping <label>; the hidden input inside it must
+        # receive the file (custom upload-button pattern)
+        res = upload("#lab", p)
+        assert res["ok"] and res["files"] == ["bhkit-lab.txt"], res
+        # direct hidden input too — no visibility required
+        res2 = upload("#uh", p)
+        assert res2["ok"], res2
+        assert _h().js("window._hn") == "bhkit-lab.txt"
+
+    def c18_wait_for_tab():
+        _go(_PAGE_BUTTONS)
+        before = [t["targetId"] for t in _h().list_tabs(include_chrome=False)]
+        # background=True so the daemon's session stays on the data: page
+        tid = _h().cdp("Target.createTarget", url="about:blank",
+                       background=True)["targetId"]
+        try:
+            t = wait_for_tab(exclude=before, timeout=6)
+            assert t["targetId"] == tid, (t, tid)
+        finally:
+            _h().cdp("Target.closeTarget", targetId=tid)
+
+    def c19_shadow_open():
+        _go(_PAGE_SHADOW)
+        q = shadow_query("#so-host", "#so-b")
+        assert q["found"] and q["via"] == "open", q
+        res = shadow_click("#so-host", "#so-b", verify="window._so>=1")
+        assert res["ok"] and res["via"] == "open", res
+
+    def c20_shadow_closed():
+        # Closed root: page JS sees host.shadowRoot === null; the CDP DOM
+        # domain (getDocument pierce=True) still models the root, so the
+        # inner node is resolvable and clickable via its box.
+        _go(_PAGE_SHADOW)
+        q = shadow_query("#sc-host", "#sc-b")
+        assert q["found"] and q["via"] == "cdp", q
+        res = shadow_click("#sc-host", "#sc-b", verify="window._sc>=1")
+        assert res["ok"] and res["via"] == "cdp", res
+
+    def c21_download_blob():
+        import tempfile
+        _go(_PAGE_DL)
+        d = tempfile.mkdtemp(prefix="bhkit-selftest-dl-")
+        res = download("#dl", save_dir=d, timeout=15)
+        assert res["ok"], res
+        assert res["name"] == "hello.txt", res
+        with open(res["path"], "r", encoding="utf-8") as f:
+            body = f.read()
+        assert "hello from bhkit blob" in body, body
+
     run("c1_wait_until_truthy", c1_wait_truthy)
     run("c2_wait_timeout", c2_wait_timeout)
     run("c3_wait_gone_stable", c3_gone_and_stable)
@@ -224,6 +371,14 @@ def run_selftest():
     run("c11_verify_failed", c11_verify_failed)
     run("c12_get_state_missing", c12_get_state_missing)
     run("c13_trace_jsonl", c13_trace_lines)
+    run("c14_covered_fallback", c14_covered_fallback)
+    run("c15_svg_zero_box", c15_svg_zero_box)
+    run("c16_upload_visible", c16_upload_visible)
+    run("c17_upload_label_hidden", c17_upload_label_hidden)
+    run("c18_wait_for_tab", c18_wait_for_tab)
+    run("c19_shadow_open", c19_shadow_open)
+    run("c20_shadow_closed", c20_shadow_closed)
+    run("c21_download_blob", c21_download_blob)
 
     return {"cases": cases, "ok": all(v == "PASS" for v in cases.values())}
 

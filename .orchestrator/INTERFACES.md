@@ -26,13 +26,15 @@ DECISIONS entry. Agents must not silently change frozen surfaces.
 ## 2. bhkit package (owner T-201 in M0; path `kit/bhkit/` → deploy `%LOCALAPPDATA%\hermes\lib\bhkit\`)
 
 Files:
-- `kit/bhkit/__init__.py` — public re-exports; `__version__ = "0.1.0"`.
+- `kit/bhkit/__init__.py` — public re-exports; `__version__ = "0.3.0"` (0.1.0 core → 0.2.0 click
+  hardening + D-007 → 0.3.0 M1 ops).
 - `kit/bhkit/runtime.py` — internals: lazy harness access + trace/recorder bridge.
 - `kit/bhkit/core.py` — public API (below).
 - `kit/bhkit/selftest.py` — `run_selftest() -> {"cases": {name: "PASS"|"FAIL:<why>"}, "ok": bool}`,
   runnable inside the harness (`__main__` prints summary, exits 1 when not ok). Self-contained:
   uses `data:` / `about:blank` pages only.
-- `kit/bhkit/ops.py` — M1 only (T-204): upload/download/network/popup/frame/shadow/canvas helpers.
+- `kit/bhkit/ops.py` — M1 (T-207): upload/download/wait_for_tab/frame_eval/shadow_query/
+  shadow_click/canvas_click/net_events/net_wait helpers. Signatures FROZEN in §2.5.
 
 ### 2.1 Import & environment contract (critical)
 
@@ -83,6 +85,38 @@ Files:
   successful actions announce via `recorder.observe(name, args, kwargs)` with name ∈ harness ACTIONS
   (click→"click_at_xy", type→"fill_input", press→"press_key", waits→"wait").
 
+### 2.5 M1 ops API (FROZEN signatures — added 2026-10-12, D-009)
+
+    upload(target, path, verify=None, timeout=8.0) -> dict
+        CDP DOM.setFileInputFiles via RemoteObject (text targets OK); a non-input target
+        resolves to the first file input inside it or inside its <label>; hidden inputs OK.
+        verify=None → files[0].name == basename(path).
+        returns {"ok", "files": [names], "url", "via": "objectId"}
+    download(target, save_dir=None, timeout=25.0, verify=None) -> dict
+        Browser.setDownloadBehavior(allow + path + events, browser-wide) BEFORE the click;
+        waits for a NEW size-stable file (.crdownload ignored); rejects empty / HTML-page
+        downloads by default. returns {"ok", "path", "name", "size", "events", "url"}
+    wait_for_tab(url_substr=None, exclude=None, timeout=10.0, activate=False) -> dict
+        polls RAW Target.getTargets (list_tabs hides about:blank placeholders — a fresh
+        popup must be visible from its first moment); exclude = snapshot list_tabs()
+        BEFORE the trigger; current tab auto-excluded; url_substr matches once navigated.
+        returns {"targetId", "url", "title"}
+    frame_eval(frame, expr, timeout=5.0) -> value
+        frame "#css" → parent contentDocument; expr runs with `document` BOUND to the
+        frame's document (frame-relative expressions); errors / not-ready frame retried.
+        "url-substr" → OOPIF target else Page.getFrameTree + isolated world.
+    shadow_query(host_css, inner_css) -> {"found", "via": "open"|"cdp"|None, "text"?, "nodeId"?}
+    shadow_click(host_css, inner_css, verify=None, timeout=8.0) -> {"ok", "via", "url"}
+        open root → JS activation; CLOSED root → CDP getDocument(pierce=True) + box-model
+        real mouse click (D-009).
+    canvas_click(css, x=None, y=None, verify=None, timeout=8.0) -> {"ok", "box", "point", "url"}
+        (x, y) = offsets from the canvas top-left, clamped inside; default = center.
+    net_events(url_substr=None, limit=200) -> list[dict]
+        drains the daemon event buffer → {"kind": request|response|finished|failed,
+        "requestId", "url"?, "status"?, "mimeType"?, ...}; ACTIVE session only; consumes.
+    net_wait(url_substr, timeout=10.0) -> {"url", "status", "mimeType", "requestId"}
+        waits for the RESPONSE of a request whose URL contains url_substr.
+
 ## 3. Test site contract (`tests/site/`, owner T-202)
 
 - Start: `<venv-python> tests/site/server.py` (stdlib-only). Ports: 8811 = main site, 8812 = cross-origin partner.
@@ -97,11 +131,14 @@ Files:
     `#partner-btn`, `#partner-log`; click → `EV|partner-btn|ok`.
   - `#shadow-open-host` — open shadow root containing `<input id="so-input">` + `<button id="so-btn">`;
     click → `EV|so-btn|ok` (page-level log).
-  - `#shadow-closed-host` — closed shadow root with inner button (bhkit expected CANNOT pierce it).
+  - `#shadow-closed-host` — closed shadow root with inner button; the inner button logs
+    `EV|sc-btn|ok` to the page `#log` (same JS realm). bhkit pierces it via the CDP DOM domain
+    (`shadow_click` via="cdp", D-009) — the old "cannot pierce" note is superseded.
   - `#canvas-btn` — `<canvas width=200 height=80>` painting a button labelled `Canvas OK`;
     click inside → `EV|canvas-btn|ok`.
   - `#upload-visible` — file input; `#upload-hidden` — file input with CSS `display:none`;
-    on change → `EV|upload|visible:<name>,hidden:<name>` (whichever received).
+    on change → `EV|upload|visible:<name>` / `EV|upload|hidden:<name>` (one line per input
+    that received a file).
   - `#link-blob-download` — `<a download="hello.txt">` (blob URL); `#link-server-download` —
     `<a href="/downloads/report.csv" download="report.csv">`.
   - `#btn-popup` — `window.open('/popup.html','popup1')`; popup has `#popup-btn` → `EV|popup-btn|ok`.
@@ -145,3 +182,5 @@ except Exception as _e:  # never break a browser_exec call
 
 - 2026-10-11 — §1, §2 (exceptions/API/trace), §3, §4 frozen by Hermes (Round 0, M0) BEFORE worktree
   creation; T-201/T-202/T-203 implement EXACTLY these surfaces.
+- 2026-10-12 — §2.5 added (M1 ops signatures frozen) + §2 version note + §3 closed-shadow/upload
+  log notes updated by Hermes after live T-207 verification (selftest 21/21, E2E 21/21).

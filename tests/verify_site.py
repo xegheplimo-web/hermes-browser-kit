@@ -14,10 +14,13 @@ Baked-in findings from live probes of the adversarial site:
 - Mouse input only via click_at_xy (mouseMoved/mouseWheel never ack on
   the backgrounded tab); the element box is re-read immediately before
   each click, with at most 1 retry per target.
-- #btn-alert dialog: click -> 0.3 s -> Page.handleJavaScriptDialog(accept)
-  -> 0.3 s -> read #log; one extra accept round if the event is still
-  missing. Never call js() while the dialog may be open (renderer
-  blocks, ~5 s hang).
+- #btn-alert dialog: up to 3 rounds; each round re-activates the tab
+  (D-007), flushes stale events, clicks, tries
+  Page.handleJavaScriptDialog(accept), then reads #log — success is the
+  EV|btn-alert|ok line, whether the dialog was accepted via CDP or
+  auto-dismissed. Never call js() while a dialog may be open (renderer
+  blocks, ~5 s hang) — the log is read only after the accept attempt.
+  Each round records visibilityState so a hidden-tab swallow is visible.
 - #slow-region starts as the truthy string "loading..." -> poll for the
   exact text "SLOW OK", never for truthiness.
 
@@ -73,6 +76,12 @@ def click_sel(selector, step, verify=None, timeout=3.0):
     per target. `verify` (optional) is polled for `timeout` after the
     click; a failed verify triggers one re-read + re-click."""
     for attempt in (0, 1):
+        if attempt:
+            # D-007: a deactivated tab silently swallows coordinate clicks
+            # (sent but never delivered) — activation can be lost mid-run
+            # (observed live in regression runs) — re-activate before retry.
+            activate_tab(current_tab())
+            time.sleep(0.15)
         js("(()=>{const e=document.querySelector(%s);"
            "if(e){e.scrollIntoView({block:'center',inline:'center'});}})()"
            % json.dumps(selector))
@@ -235,24 +244,52 @@ def main():
         fail("step9-slow-region", "text=%r" % text)
     print("OK step9-slow-region")
 
-    # 10. alert: click; the open dialog blocks the renderer, so the release
+    # 10. alert: click; an open dialog blocks the renderer, so the release
     #     half of click_at_xy can time out — that itself proves the click
-    #     landed. Accept the dialog via CDP, then read the log.
-    try:
-        click_sel("#btn-alert", "step10-alert")
-    except Exception as e:
-        if "Input.dispatchMouseEvent" not in str(e):
-            raise
-        print("note: click_at_xy blocked by the open dialog (expected)")
-    time.sleep(0.3)
-    cdp("Page.handleJavaScriptDialog", accept=True)
-    time.sleep(0.3)
-    if not line_in_log("btn-alert", log_text()):
-        cdp("Page.handleJavaScriptDialog", accept=True)  # one more round
-        time.sleep(0.3)
-        if not line_in_log("btn-alert", log_text()):
-            fail("step10-alert", "no EV|btn-alert|ok after dialog accept")
-    print("OK step10-alert")
+    #     landed. The page logs EV|btn-alert|ok only after alert() returns,
+    #     so success is the LOG LINE, whether the dialog was accepted via CDP
+    #     or auto-dismissed. Rounds (max 3): re-activate (D-007 — a
+    #     deactivated tab silently swallows coordinate clicks), flush stale
+    #     events, click, try accept, then read #log (safe: no dialog can be
+    #     open after the accept attempt). Round diagnostics
+    #     (blocked/handled/visibilityState) are printed so a hidden-tab
+    #     swallow is visible in the output.
+    rounds = []
+    ok10 = False
+    for rnd in (1, 2, 3):
+        activate_tab(current_tab())
+        time.sleep(0.2)
+        vis = js("document.visibilityState")
+        drain_events()  # round-local: drop stale dialog/network events
+        blocked = False
+        try:
+            click_sel("#btn-alert", "step10-alert")
+        except Exception as e:
+            if "Input.dispatchMouseEvent" not in str(e):
+                raise
+            blocked = True
+            print("note: click_at_xy blocked by the open dialog (expected)")
+        time.sleep(0.35)
+        handled = False
+        try:
+            cdp("Page.handleJavaScriptDialog", accept=True)
+            handled = True
+        except Exception as e:
+            if "No dialog is showing" not in str(e):
+                raise
+        if handled:
+            time.sleep(0.3)
+        if line_in_log("btn-alert", log_text()):
+            rounds.append("r%d:ok(blocked=%s,handled=%s,vis=%s)"
+                          % (rnd, blocked, handled, vis))
+            ok10 = True
+            break
+        rounds.append("r%d:no-log(blocked=%s,handled=%s,vis=%s)"
+                      % (rnd, blocked, handled, vis))
+    if not ok10:
+        fail("step10-alert", "no EV|btn-alert|ok after 3 rounds: "
+             + "; ".join(rounds))
+    print("OK step10-alert (%s)" % "; ".join(rounds))
 
     # 11. upload presence: both file inputs exist; hidden one is not rendered
     if not js("!!document.getElementById('upload-visible')"):

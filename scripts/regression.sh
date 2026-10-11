@@ -10,7 +10,7 @@
 #
 # Steps:
 #   1  py_compile kit/bhkit/*.py
-#   2  bhkit selftest (kit/bhkit/selftest.py — expect 13/13)
+#   2  bhkit selftest (kit/bhkit/selftest.py — expect 21/21)
 #   3  start tests/site/server.py (8811/8812) + wait for both ports to answe
 #   4  tests/verify_site.py via bhkit-run.sh (expect VERIFY_SITE OK)
 #   5  tests/verify_bhkit_site.py via bhkit-run.sh (expect BHKIT_SITE OK)
@@ -116,8 +116,8 @@ step2_selftest() {
     return "$rc"
   fi
   echo "$out" | grep -q 'SELFTEST OK' || { echo "missing 'SELFTEST OK'"; return 1; }
-  echo "$out" | grep -q -- '--- 13/13 cases passed ---' \
-    || { echo "selftest did not report 13/13"; return 1; }
+  echo "$out" | grep -q -- '--- 21/21 cases passed ---' \
+    || { echo "selftest did not report 21/21"; return 1; }
   return 0
 }
 
@@ -231,7 +231,7 @@ main() {
   fi
 
   run_step "py_compile kit/bhkit/*.py" step1_py_compile
-  run_step "bhkit selftest (expect 13/13)" step2_selftest
+  run_step "bhkit selftest (expect 21/21)" step2_selftest
   run_step "start test site :8811/:8812" step3_start_site
   run_step "verify_site (raw helpers)" step4_verify_site
   run_step "verify_bhkit_site (bhkit E2E)" step5_bhkit_e2e

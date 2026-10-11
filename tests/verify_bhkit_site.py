@@ -21,6 +21,12 @@ Baked-in findings (identical to verify_site.py, D-007/D-008):
   frozen signature takes a JS EXPRESSION (truthy = still present), not a
   selector — a bare `#id` is a JS private-field SyntaxError, so b9 waits on
   `!!document.getElementById(...)` instead.
+- b12-b21 exercise the M1 ops (INTERFACES §2.3 M1): upload (visible/hidden),
+  download (server + blob), popup (wait_for_tab + switch_tab), shadow (open +
+  closed), network (net_events/net_wait), frames (frame_eval, same-origin +
+  cross-origin), canvas (canvas_click). The closed shadow inner button now
+  logs EV|sc-btn|ok to the page #log (same JS realm), so the CDP-pierced
+  click is verifiable end-to-end.
 
 Prints one "OK <id>" / "FAIL <id> <detail>" line per case, then
 "BHKIT_SITE OK (n=<N>)" when every case passed. Exit 0 only when ALL pass.
@@ -28,6 +34,7 @@ Prints one "OK <id>" / "FAIL <id> <detail>" line per case, then
 import json
 import os
 import sys
+import time
 
 SITE = "http://127.0.0.1:8811/"
 
@@ -203,6 +210,146 @@ def c11_find():
         raise AssertionError("text=%r (expected 'Save changes')" % (m.get("text"),))
 
 
+# --- M1 ops (INTERFACES §2.3 M1): upload / download / popup / frame / shadow /
+# --- canvas / network -----------------------------------------------------------
+def b12_upload_visible():
+    import tempfile
+    d = tempfile.mkdtemp(prefix="bhkit-site-up-")
+    p = os.path.join(d, "bhkit-upload.txt")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("hello upload")
+    res = bhkit.upload("#upload-visible", p)
+    if not res.get("ok"):
+        raise AssertionError("upload returned %r" % (res,))
+    v = bhkit.wait_until(verify_log("upload|visible:bhkit-upload.txt"), timeout=5,
+                         message="no EV|upload|visible line")
+    if not v:
+        raise AssertionError("upload visible log line missing")
+
+
+def b13_upload_hidden():
+    import tempfile
+    d = tempfile.mkdtemp(prefix="bhkit-site-up-")
+    p = os.path.join(d, "bhkit-hidden.txt")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("hello hidden")
+    res = bhkit.upload("#upload-hidden", p)
+    if not res.get("ok"):
+        raise AssertionError("upload returned %r" % (res,))
+    v = bhkit.wait_until(verify_log("upload|hidden:bhkit-hidden.txt"), timeout=5,
+                         message="no EV|upload|hidden line")
+    if not v:
+        raise AssertionError("upload hidden log line missing")
+
+
+def b14_download_server():
+    import tempfile
+    d = tempfile.mkdtemp(prefix="bhkit-site-dl-")
+    res = bhkit.download("#link-server-download", save_dir=d, timeout=20)
+    if not res.get("ok"):
+        raise AssertionError("download returned %r" % (res,))
+    if res.get("name") != "report.csv":
+        raise AssertionError("name=%r (expected report.csv)" % res.get("name"))
+    with open(res["path"], "r", encoding="utf-8", errors="replace") as f:
+        body = f.read(200)
+    if not body.startswith("id,name,value"):
+        raise AssertionError("report.csv content=%r" % body[:60])
+
+
+def b15_download_blob():
+    import tempfile
+    d = tempfile.mkdtemp(prefix="bhkit-site-dl-")
+    res = bhkit.download("#link-blob-download", save_dir=d, timeout=20)
+    if not res.get("ok"):
+        raise AssertionError("download returned %r" % (res,))
+    if res.get("name") != "hello.txt":
+        raise AssertionError("name=%r (expected hello.txt)" % res.get("name"))
+    with open(res["path"], "r", encoding="utf-8", errors="replace") as f:
+        body = f.read()
+    if "hello from blob" not in body:
+        raise AssertionError("blob content=%r" % body[:60])
+
+
+def b16_popup():
+    main = current_tab()
+    before = [t["targetId"] for t in list_tabs(include_chrome=False)]
+    res = bhkit.click("#btn-popup")
+    if not res.get("ok"):
+        raise AssertionError("popup trigger click returned %r" % (res,))
+    tab = bhkit.wait_for_tab("popup.html", exclude=before, timeout=8)
+    try:
+        switch_tab(tab["targetId"], activate=True)
+        activate_tab(current_tab())
+        r2 = bhkit.click(
+            "#popup-btn",
+            verify="document.getElementById('popup-log').textContent"
+                   ".indexOf('EV|popup-btn|ok')>=0")
+        if not r2.get("ok"):
+            raise AssertionError("popup click returned %r" % (r2,))
+    finally:
+        cdp("Target.closeTarget", targetId=tab["targetId"])
+        time.sleep(0.3)
+        switch_tab(main["targetId"], activate=True)
+        activate_tab(current_tab())
+
+
+def b17_shadow_closed():
+    res = bhkit.shadow_click("#shadow-closed-host", "#sc-btn",
+                             verify=verify_log("sc-btn"))
+    if not res.get("ok"):
+        raise AssertionError("shadow_click returned %r" % (res,))
+    if res.get("via") != "cdp":
+        raise AssertionError("via=%r (expected 'cdp')" % res.get("via"))
+
+
+def b18_shadow_open():
+    res = bhkit.shadow_click("#shadow-open-host", "#so-btn",
+                             verify=verify_log("so-btn"))
+    if not res.get("ok"):
+        raise AssertionError("shadow_click returned %r" % (res,))
+    if res.get("via") != "open":
+        raise AssertionError("via=%r (expected 'open')" % res.get("via"))
+
+
+def b19_net_wait():
+    bhkit.net_events()  # flush buffered traffic so net_wait sees only the new fetch
+    js("fetch('/api/slow').then(function(r){return r.text();}).catch(function(){})")
+    res = bhkit.net_wait("/api/slow", timeout=10)
+    if res.get("status") != 200:
+        raise AssertionError("net_wait -> %r" % (res,))
+    if not (res.get("mimeType") or "").startswith("text/plain"):
+        raise AssertionError("mimeType=%r" % res.get("mimeType"))
+
+
+def b20_frame_eval():
+    bhkit.frame_eval("#iframe-same",
+                     "document.getElementById('child-btn').click()")
+    v = bhkit.wait_until(
+        lambda: "EV|child-btn|ok" in (
+            bhkit.frame_eval(
+                "#iframe-same",
+                "document.getElementById('child-log').textContent") or ""),
+        timeout=6)
+    if not v:
+        raise AssertionError("same-origin frame log missing EV|child-btn|ok")
+    bhkit.frame_eval("8812", "document.getElementById('partner-btn').click()")
+    v2 = bhkit.wait_until(
+        lambda: "EV|partner-btn|ok" in (
+            bhkit.frame_eval(
+                "8812",
+                "document.getElementById('partner-log').textContent") or ""),
+        timeout=6)
+    if not v2:
+        raise AssertionError("cross-origin frame log missing EV|partner-btn|ok")
+
+
+def b21_canvas_offset():
+    res = bhkit.canvas_click("#canvas-btn", 30, 30,
+                             verify=verify_log("canvas-btn"))
+    if not res.get("ok"):
+        raise AssertionError("canvas_click returned %r" % (res,))
+
+
 CASES = [
     ("b1-load", c1_load),
     ("b2-delayed", c2_delayed),
@@ -215,6 +362,16 @@ CASES = [
     ("b9-notfound", c9_notfound),
     ("b10-trace", c10_trace),
     ("b11-find", c11_find),
+    ("b12-upload-visible", b12_upload_visible),
+    ("b13-upload-hidden", b13_upload_hidden),
+    ("b14-download-server", b14_download_server),
+    ("b15-download-blob", b15_download_blob),
+    ("b16-popup", b16_popup),
+    ("b17-shadow-closed", b17_shadow_closed),
+    ("b18-shadow-open", b18_shadow_open),
+    ("b19-net-wait", b19_net_wait),
+    ("b20-frame-eval", b20_frame_eval),
+    ("b21-canvas-offset", b21_canvas_offset),
 ]
 
 

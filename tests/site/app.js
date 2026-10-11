@@ -45,14 +45,16 @@ setTimeout(function () {
   root.getElementById("so-btn").addEventListener("click", function () { log("so-btn"); });
 })();
 
-// Closed shadow root — inner button does nothing observable from the outside.
+// Closed shadow root — page JS cannot see inside; bhkit ops pierce it via the
+// CDP DOM domain (getDocument pierce=True). The inner button logs EV|sc-btn|ok
+// into the same page log (same JS realm), so an ops click can be verified.
 (function () {
   var host = document.getElementById("shadow-closed-host");
   var root = host.attachShadow({ mode: "closed" });
   root.innerHTML =
     '<input id="sc-input" type="text" placeholder="closed shadow input">' +
     '<button id="sc-btn">closed shadow btn</button>';
-  root.getElementById("sc-btn").addEventListener("click", function () { /* nothing observable */ });
+  root.getElementById("sc-btn").addEventListener("click", function () { log("sc-btn"); });
 })();
 
 // #canvas-btn — 200x80 canvas painted as a rounded button labelled `Canvas OK`;

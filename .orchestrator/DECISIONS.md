@@ -53,3 +53,54 @@ One entry per binding decision. Newest at the bottom. Frozen interfaces/names ch
   internally too, but browser_harness internals do NOT — always pass native paths (never `/e/...`)
   in BH_AGENT_WORKSPACE / BH_KIT_ROOT / BH_WORKSPACE or harness workspace resolution leaks to
   `E:\e\...` (observed; cleaned).
+
+## D-009 (2026-10-12) — M1 ops implementation (T-207): frozen surfaces + mechanisms
+
+- `kit/bhkit/ops.py` implemented by Hermes (T-207); public signatures frozen in INTERFACES §2.5
+  (new section): upload / download / wait_for_tab / frame_eval / shadow_query / shadow_click /
+  canvas_click / net_events / net_wait. bhkit → 0.3.0.
+- Mechanisms (pure CDP, per D-003):
+  - upload: `DOM.setFileInputFiles` via a RemoteObject (`Runtime.evaluate`
+    returnByValue=False → objectId) — text targets + hidden inputs OK; a non-input target resolves
+    to the first file input inside it / its `<label>`.
+  - download: browser-level `Browser.setDownloadBehavior(allow + downloadPath + eventsEnabled)`
+    BEFORE the click; success = NEW size-stable file (`.crdownload` ignored); empty / HTML-page
+    files rejected by default. NB: browser-wide until changed.
+  - wait_for_tab: polls RAW `Target.getTargets` — `list_tabs()` hides about:blank startup
+    placeholders (helpers.py `_is_agent_startup_placeholder`), so a fresh popup is invisible there
+    (live root cause of selftest c18). exclude = list_tabs() snapshot before the trigger; the
+    daemon's current tab is auto-excluded.
+  - frame_eval "#css": parent `contentDocument` + expr evaluated with `document` BOUND to the
+    frame's document (function-parameter shadow; no `new Function`, CSP-safe); expr errors /
+    not-ready frames retried until timeout (live root cause of E2E b20). "url-substr": OOPIF
+    target else Page.getFrameTree + isolated world.
+  - closed shadow roots: `DOM.getDocument(depth=-1, pierce=True)` → host → `describeNode`
+    shadowRoots → inner node; click = `DOM.getBoxModel` center + real mouse (with D-007
+    re-activate). INTERFACES §3's "cannot pierce" note is superseded.
+  - network: passive `drain_events()` of the daemon buffer (active session only); request URL is
+    `params.request.url`, NOT top-level (live root cause of E2E b19).
+- Tests extended: selftest c16–c21 (21/21), E2E b12–b21 (21/21); `#sc-btn` now logs `EV|sc-btn|ok`
+  (app.js) so the closed-shadow click is verifiable; verify_site step10 = 3-round
+  re-activate/flush/accept/log loop with per-round diagnostics (D-007 hardening, replaces the
+  single-retry version).
+- Live evidence: `REGRESSION OK` 7/7 ×2 (2026-10-12) — selftest 21/21 · verify_site 11/11
+  (step10 `r1:ok(blocked=True,handled=True,vis=visible)`) · E2E 21/21 (trace 615 valid JSON lines,
+  16 action kinds).
+
+## D-010 (2026-10-12) — T-208: durable browser_exec bootstrap + deploy
+
+- **Global seed:** installer gains `-GlobalHelpers` — writes the §4 bootstrap template to
+  `%LOCALAPPDATA%\hermes\lib\agent_helpers.py` (parent of TargetDir). Additive param; idempotent;
+  no behavior change without the flag. `__pycache__` now excluded from the copy set (stale-pyc
+  hygiene).
+- **Hermes-side seeding (small core patch):** `tools/browser_use_cli.py` `_workspace_dir()` calls a
+  new `_seed_agent_helpers()` — every NEW browser_exec workspace gets the global template copied in
+  (never overwrites an existing file, never raises; marker `hermes-browser-kit T-208`). If a Hermes
+  upgrade replaces the file, the skill's self-heal recipe (write the bootstrap when `import bhkit`
+  fails) still covers.
+- **Deploy verified 2026-10-12:** installer `-GlobalHelpers` → `lib/bhkit` = 0.3.0 (5 files) +
+  global seed written; seed unit-check `_workspace_dir('t208-seed-test')` → workspace created WITH
+  agent_helpers.py (test dir cleaned); browser_exec call → `bhkit ready 0.3.0` banner +
+  upload/download/net_wait/shadow_click all present.
+- **Skill `browser-control` → v1.6.0:** M1 ops recipes + M1 pitfalls inline; case recipes (§8/§8b/
+  §8c/§10) moved to `references/case-recipes.md` (body slimming per skill lint).

@@ -98,6 +98,28 @@ function bhPick(spec){
   for(const e of els)if(bhVis(e))return e;
   return els[0];
 }
+function bhFire(e){
+  let fired=false;
+  const seq=[[window.PointerEvent,'pointerdown'],[window.MouseEvent,'mousedown'],
+             [window.PointerEvent,'pointerup'],[window.MouseEvent,'mouseup'],
+             [window.MouseEvent,'click']];
+  for(const s of seq){
+    if(!s[0])continue;
+    let ev=null;
+    try{ev=new s[0](s[1],{bubbles:true,cancelable:true,composed:true,view:window});}
+    catch(_){try{ev=new s[0](s[1],{bubbles:true,cancelable:true});}catch(__){}}
+    if(ev){try{e.dispatchEvent(ev);fired=true;}catch(_){}}
+  }
+  return fired;
+}
+function bhActivate(e){
+  const nat=['BUTTON','A','INPUT','SELECT','TEXTAREA','LABEL','SUMMARY','OPTION'];
+  const c=(e.closest&&(e.closest('button,a,input,select,textarea,label,summary')||e))||e;
+  if(nat.indexOf((c.tagName||'').toUpperCase())>=0&&typeof c.click==='function'){
+    try{c.click();return true;}catch(_){}
+  }
+  return bhFire(c);
+}
 """
 
 _STABLE_EXPR = (
@@ -159,32 +181,40 @@ def _wait_value(condition, timeout, interval, message=None):
         time.sleep(interval)
 
 
-def _resolve_scroll(spec):
+def _resolve_scroll(spec) -> "dict | None":
     """Find target and scrollIntoView; returns meta dict (or point dict)."""
     if _is_point(spec):
         return {"tag": None, "text": None, "x": spec["x"], "y": spec["y"],
                 "w": 1, "h": 1, "visible": True, "disabled": False, "hint": "point"}
-    return _eval(
+    meta = _eval(
         "const e=bhPick(" + json.dumps(spec) + ");if(!e)return null;"
         "try{e.scrollIntoView({block:'center',inline:'center',behavior:'instant'});}"
         "catch(_){try{e.scrollIntoView();}catch(__){}}"
         "return bhMeta(e);"
     )
+    return meta if isinstance(meta, dict) else None
 
 
-def _rebox(spec):
-    """Re-resolve and return a fresh {x,y,w,h,cx,cy} box, center clamped to the
-    viewport. None when the element is gone."""
+def _rebox(spec) -> "dict | None":
+    """Re-resolve and return a fresh {x,y,w,h,cx,cy,hit,hitOk} box: center
+    clamped to the viewport + an elementFromPoint hit-test at that center
+    (hitOk = the center reaches the target element or one of its descendants).
+    None when the element is gone."""
     if _is_point(spec):
         x, y = float(spec["x"]), float(spec["y"])
-        return {"x": x, "y": y, "w": 1, "h": 1, "cx": x, "cy": y}
-    return _eval(
+        return {"x": x, "y": y, "w": 1, "h": 1, "cx": x, "cy": y,
+                "hit": "point", "hitOk": True}
+    box = _eval(
         "const e=bhPick(" + json.dumps(spec) + ");if(!e)return null;"
         "const r=e.getBoundingClientRect();"
         "const cx=Math.max(0,Math.min(r.x+r.width/2,innerWidth-1));"
         "const cy=Math.max(0,Math.min(r.y+r.height/2,innerHeight-1));"
-        "return{x:r.x,y:r.y,w:r.width,h:r.height,cx:cx,cy:cy};"
+        "const h=document.elementFromPoint(cx,cy);"
+        "const hitOk=!!h&&(h===e||e.contains(h));"
+        "return{x:r.x,y:r.y,w:r.width,h:r.height,cx:cx,cy:cy,"
+        "hit:h?(h.tagName||'').toLowerCase():null,hitOk:hitOk};"
     )
+    return box if isinstance(box, dict) else None
 
 
 def _mouse_click(x, y):
@@ -206,14 +236,34 @@ def _mouse_click(x, y):
 
 
 def _js_click(spec):
-    """JS .click() fallback for elements with no usable box. True on dispatch."""
+    """Synthetic activation fallback (no usable box, or covered center).
+
+    bhActivate: native .click() for real clickables (button/a/input/...);
+    a full pointerdown->mousedown->pointerup->mouseup->click sequence
+    otherwise (wrapper divs/SVGs have no .click and React widgets often
+    listen on pointer events). True on dispatch.
+    """
     return bool(_eval(
         "const e=bhPick(" + json.dumps(spec) + ");if(!e)return false;"
-        "e.click();return true;"
+        "return bhActivate(e);"
     ))
 
 
-def _point(target, settle):
+def _reactivate():
+    """Best-effort re-activation of the daemon's tab before a retry.
+
+    D-007: coordinate clicks are silently swallowed on a deactivated tab
+    (sent, never delivered); activation can be lost mid-run. Re-activating
+    on the failure path makes retries meaningful. Never raises.
+    """
+    try:
+        h = runtime.h()
+        h.activate_tab(h.current_tab())
+    except Exception:
+        pass
+
+
+def _point(target, settle) -> "tuple[dict, dict, dict]":
     """Shared resolve->scroll->settle->rebox phase of click/type_into."""
     spec = _spec(target)
     meta = _resolve_scroll(spec)
@@ -362,12 +412,19 @@ def click(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
 
     target: "<css>" | {"text": str, "tag"?} | {"css": str, "index"?} | {"x","y"}.
     Flow per attempt: resolve -> scrollIntoView -> settle -> re-read box ->
-    dispatchMouseEvent move->press->release at box center -> settle -> verify.
-    Missing box falls back to JS .click() (via="js"). verify=None means "box
-    existed and click dispatched"; a JS string/callable is awaited via
-    wait_until semantics inside the retry loop — VerifyFailed is raised only
-    after the last attempt, TargetNotFound when resolution never succeeded.
-    Returns {"ok", "attempts", "box": {x,y,w,h}, "url", "via"}.
+    hit-test the box center (document.elementFromPoint, Playwright-style
+    "receives events") -> real mouse press/release only when the center
+    reaches the target; a covered center or a zero-size box falls back to
+    synthetic activation (bhActivate; via="js"; covered=True when coverage
+    was the reason — at an uncovered center mouse clicks stay the default,
+    so a covering overlay can never silently eat a click meant for the
+    target) -> settle -> verify.
+    verify=None means "box existed and click dispatched"; a JS string/callable
+    is awaited via wait_until semantics inside the retry loop — VerifyFailed
+    is raised only after the last attempt, TargetNotFound when resolution
+    never succeeded. Before each retry the tab is re-activated (D-007: a
+    deactivated tab silently swallows coordinate clicks).
+    Returns {"ok", "attempts", "box": {x,y,w,h}, "url", "via", "covered"}.
     """
     t0 = time.time()
     tries = max(1, int(attempts))
@@ -376,12 +433,22 @@ def click(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
         try:
             spec, meta, box = _point(target, settle)
             via = "mouse"
-            if not _is_point(spec) and not (box["w"] > 0 and box["h"] > 0):
+            covered = False
+            if _is_point(spec):
+                _mouse_click(box["cx"], box["cy"])
+            elif not (box["w"] > 0 and box["h"] > 0):
                 if not _js_click(spec):
                     raise TargetNotFound(f"target vanished before click: {target!r} at {_url()}")
                 via = "js"
-            else:
+            elif box.get("hitOk"):
                 _mouse_click(box["cx"], box["cy"])
+            else:
+                # Center covered by another element: a real mouse click would
+                # land on whatever covers it — synthesize on the target.
+                if not _js_click(spec):
+                    raise TargetNotFound(f"target vanished before click: {target!r} at {_url()}")
+                via = "js"
+                covered = True
             time.sleep(settle)
             if verify is not None:
                 _run_verify(verify, timeout)
@@ -391,6 +458,7 @@ def click(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
                 "box": {"x": box["x"], "y": box["y"], "w": box["w"], "h": box["h"]},
                 "url": _url(),
                 "via": via,
+                "covered": covered,
             }
             runtime.trace_event("click", target, True, attempt,
                                 time.time() - t0, verify)
@@ -399,6 +467,7 @@ def click(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
         except Exception as e:
             last_err = e
             if attempt < tries:
+                _reactivate()
                 time.sleep(min(0.3, settle + 0.1))
     err = VerifyFailed(str(last_err)) if isinstance(last_err, VerifyFailed) else last_err
     runtime.trace_event("click", target, False, tries, time.time() - t0,

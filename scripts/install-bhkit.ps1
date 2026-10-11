@@ -1,7 +1,8 @@
 param(
   [string]$SourceDir = "",
   [string]$TargetDir = "$env:LOCALAPPDATA\hermes\lib\bhkit",
-  [string]$WorkDir = ""
+  [string]$WorkDir = "",
+  [switch]$GlobalHelpers
 )
 $ErrorActionPreference = 'Stop'
 
@@ -23,7 +24,8 @@ if (-not (Test-Path -LiteralPath $TargetDir)) {
   $null = New-Item -ItemType Directory -Path $TargetDir -Force
 }
 
-$files = Get-ChildItem -LiteralPath $SourceBhkit -Recurse -File
+$files = Get-ChildItem -LiteralPath $SourceBhkit -Recurse -File |
+  Where-Object { $_.FullName -notmatch '\\__pycache__\\' }
 $count = 0
 foreach ($f in $files) {
   $rel = $f.FullName.Substring($SourceBhkit.Length).TrimStart('\', '/')
@@ -52,4 +54,23 @@ if (-not [string]::IsNullOrWhiteSpace($WorkDir)) {
   $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
   [System.IO.File]::WriteAllText($destPath, $content, $utf8NoBom)
   Write-Output "wrote $destPath"
+}
+
+# T-208: global browser_exec bootstrap seed — written next to the lib dir so the
+# Hermes browser_exec tool can seed EVERY new session workspace with it (patch
+# _workspace_dir / _seed_agent_helpers in tools/browser_use_cli.py).
+if ($GlobalHelpers) {
+  $TemplatePath = Join-Path $RepoRoot 'bootstrap\agent_helpers_template.py'
+  if (-not (Test-Path -LiteralPath $TemplatePath -PathType Leaf)) {
+    throw "Template not found at '$TemplatePath'."
+  }
+  $LibDir = Split-Path $TargetDir -Parent
+  if (-not (Test-Path -LiteralPath $LibDir)) {
+    $null = New-Item -ItemType Directory -Path $LibDir -Force
+  }
+  $content = Get-Content -LiteralPath $TemplatePath -Raw -Encoding UTF8
+  $destPath = Join-Path $LibDir 'agent_helpers.py'
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($destPath, $content, $utf8NoBom)
+  Write-Output "wrote $destPath (global browser_exec bootstrap seed)"
 }

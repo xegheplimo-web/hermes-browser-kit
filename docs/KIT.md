@@ -36,11 +36,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-bhkit.ps1 `
 - `-WorkDir <workspace>`: when given, the installer also writes the bootstrap
   file `<WorkDir>\agent_helpers.py` (UTF-8 without BOM) from the single source
   of truth `<repo>\bootstrap\agent_helpers_template.py`.
+- `-GlobalHelpers`: additionally writes the same bootstrap to
+  `<parent of TargetDir>\agent_helpers.py` (default
+  `%LOCALAPPDATA%\hermes\lib\agent_helpers.py`) — the global seed every new
+  browser_exec workspace is initialized from (see §3).
 
 The installer is idempotent: re-running it produces the same result with no
 errors. It prints each file copied and finishes with
 `installed <n> file(s) to <TargetDir>`, plus `wrote <path>` when `-WorkDir`
-is used. It touches nothing outside SourceDir / TargetDir / WorkDir.
+is used. It touches nothing outside SourceDir / TargetDir / WorkDir (plus,
+with `-GlobalHelpers`, the single global seed path above).
 
 Test mode (temp dirs, no system paths touched):
 
@@ -72,6 +77,15 @@ try:
 except Exception as _e:  # never break a browser_exec call
     print("bhkit bootstrap skipped:", _e)
 ```
+
+**Auto-seed (T-208, 2026-10-12):** the Hermes `browser_exec` tool seeds EVERY
+new session workspace with this file — `tools/browser_use_cli.py`
+`_workspace_dir()` copies `%LOCALAPPDATA%\hermes\lib\agent_helpers.py` into a
+fresh workspace when missing (never overwrites, never raises). Keep the global
+seed current with `install-bhkit.ps1 -GlobalHelpers`. The `-WorkDir` form
+remains for explicit regeneration; if a call reports a missing `bhkit`, write
+the snippet above into `<workspace>\agent_helpers.py` — the next call
+auto-imports.
 
 ## 4. Running snippets
 
@@ -123,6 +137,29 @@ copied verbatim):
     read_text(target) -> str
     get_state(target) -> dict    # {found, visible, disabled, value, text, box, url}
 
+### 5b. M1 ops (frozen signatures, `.orchestrator/INTERFACES.md` §2.5)
+
+    upload(target, path, verify=None, timeout=8.0) -> dict
+        CDP DOM.setFileInputFiles via RemoteObject; a non-input target resolves to the
+        first file input inside it / its <label>; hidden inputs OK.
+    download(target, save_dir=None, timeout=25.0, verify=None) -> dict
+        Browser.setDownloadBehavior (browser-wide) BEFORE the click; waits for a NEW
+        size-stable file; rejects empty / HTML-page downloads.
+    wait_for_tab(url_substr=None, exclude=None, timeout=10.0, activate=False) -> dict
+        polls RAW Target.getTargets (list_tabs hides about:blank placeholders);
+        exclude = list_tabs() snapshot before the trigger; current tab auto-excluded.
+    frame_eval(frame, expr, timeout=5.0) -> value
+        '#css' → same-origin frame; expr runs with `document` bound to the frame.
+        'url-substr' → cross-origin OOPIF / isolated world.
+    shadow_query(host_css, inner_css) -> dict    # open root → JS; closed → CDP pierce (via="cdp")
+    shadow_click(host_css, inner_css, verify=None, timeout=8.0) -> dict
+    canvas_click(css, x=None, y=None, verify=None, timeout=8.0) -> dict
+        (x, y) = offsets from the canvas top-left (default: center).
+    net_events(url_substr=None, limit=200) -> list[dict]
+        drains the daemon event buffer (active session; consumes).
+    net_wait(url_substr, timeout=10.0) -> dict
+        waits for the RESPONSE of the first matching request.
+
 Exceptions (frozen): `BhkitError` (base), `WaitTimeout`, `TargetNotFound`,
 `VerifyFailed`. See `.orchestrator/INTERFACES.md` §2.2.
 
@@ -153,3 +190,8 @@ Full contract: `.orchestrator/INTERFACES.md` §2.4.
   the installer first (`scripts/install-bhkit.ps1`), then re-run the snippet.
 - **Writes go to the wrong workspace?** Check `BH_AGENT_WORKSPACE`
   (`BH_WORKSPACE=<dir>` overrides it) and `BH_TRACE=0` if you want tracing off.
+- **New session lacks bhkit?** The global seed is
+  `%LOCALAPPDATA%\hermes\lib\agent_helpers.py` (installer `-GlobalHelpers`);
+  Hermes `_workspace_dir` copies it into every fresh workspace. If a call still
+  reports `NameError: wait_until`, write the §3 snippet into the workspace's
+  `agent_helpers.py` manually — the next call auto-imports.
