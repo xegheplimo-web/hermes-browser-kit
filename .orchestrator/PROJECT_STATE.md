@@ -31,12 +31,16 @@ canvas_click / net_events / net_wait; bhkit 0.3.0; selftest 21/21 + E2E 21/21 + 
 - none — M1 COMPLETE (T-205, 2026-10-11) · T-208 complete (2026-10-12: deploy lib 0.3.0 +
   global bootstrap seed + skill `browser-control` v1.6.0).
 
-**M2 wave (2026-10-12 night) — IN FLIGHT:** surfaces frozen pre-wave (INTERFACES §2.6 observe /
-§2.7 interception / §2.8 session pin + §3 M2 site additions; D-011). Prep on main: selftest
-module-case hook + `__init__` fail-soft M2 imports (selftest re-verified 21/21 live). Lanes:
-T-210 → Devin · T-209 → Cline (run 2 after a provider stream death) · T-211 → OpenCode.
-STATUS: **T-210 ✓ verified+merged (1e1c461, E2E n=26) · T-211 ✓ verified+merged (35fc530,
-VERIFY_PIN n=5) · T-209 in flight.** Integration wiring + full regression + deploy 0.4.0 = Hermes.
+**M2 wave (2026-10-12 night) — COMPLETE:** freeze (INTERFACES §2.6–2.8, D-011) → T-210 ✓ (1e1c461,
+E2E n=26) · T-209 ✓ (afbd79b; Cline run 2 timed out at the wall with all 4 deliverables already on
+disk — Hermes verified + committed) · T-211 ✓ (35fc530, VERIFY_PIN n=5). Integration (Hermes):
+regression.sh 9-step gate (verify_observe + verify_pin + count-agnostic selftest assert;
+taskkill/tasklist single-slash flags) + stabilizers (retry-once on transient cdp_disconnected in
+test runners; c18 skips foreign about:blank tabs — both flake classes reproduced, diagnosed, fixed).
+**Full regression 9/9 ×2 consecutive (runs 6–7; selftest 29/29 · observe 5 · pin 5 · site 11 ·
+E2E 26).** Deployed **bhkit 0.4.0** to `%LOCALAPPDATA%\hermes\lib` (+ agent_helpers seed);
+live acceptance in browser_exec PASS (real-page lifecycle, pin, redact, intercept smoke, manifest +
+offline inspector). Skill `browser-control` → v1.8.0. Worktrees T-209/210/211 kept (evidence).
 
 ## Next up
 - M2 wave IN FLIGHT (2026-10-12 night): T-209 observability · T-210 interception · T-211 session
