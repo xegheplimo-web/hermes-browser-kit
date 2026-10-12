@@ -34,8 +34,9 @@ canvas_click / net_events / net_wait; bhkit 0.3.0; selftest 21/21 + E2E 21/21 + 
 **M2 wave (2026-10-12 night) — IN FLIGHT:** surfaces frozen pre-wave (INTERFACES §2.6 observe /
 §2.7 interception / §2.8 session pin + §3 M2 site additions; D-011). Prep on main: selftest
 module-case hook + `__init__` fail-soft M2 imports (selftest re-verified 21/21 live). Lanes:
-T-210 → Devin · T-209 → Cline · T-211 → OpenCode, parallel worktrees; only T-210 touches the
-test site; integration wiring + regression + deploy 0.4.0 = Hermes.
+T-210 → Devin · T-209 → Cline (run 2 after a provider stream death) · T-211 → OpenCode.
+STATUS: **T-210 ✓ verified+merged (1e1c461, E2E n=26) · T-211 ✓ verified+merged (35fc530,
+VERIFY_PIN n=5) · T-209 in flight.** Integration wiring + full regression + deploy 0.4.0 = Hermes.
 
 ## Next up
 - M2 wave IN FLIGHT (2026-10-12 night): T-209 observability · T-210 interception · T-211 session
