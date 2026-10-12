@@ -1,0 +1,239 @@
+"""T-209 observe verification — runs inside the browser-harness runner.
+
+    bash scripts/bhkit-run.sh tests/verify_observe.py bhkit-t209
+
+Cases v1..v5 (task spec): manifest lifecycle on a real data: page, redaction
+unit rules, no-op behaviour, offline inspector subprocess, missing-artifact
+error path. Prints "OK <id>" / "FAIL <id> <detail>"; exits 0 only when all
+pass; final line "VERIFY_OBSERVE OK (n=<N>)".
+"""
+import os, sys; sys.path.insert(0, os.environ.get("BH_KIT_ROOT", os.path.abspath("kit"))); import bhkit
+
+import hashlib
+import json
+import subprocess
+import urllib.parse
+
+from bhkit import observe, runtime
+from bhkit.core import BhkitError
+
+_TOKEN = "AAbb11CC22dd33EE44ff"
+_MASKED = "AAbb…44ff"
+_V1_DIR = []
+_RESULTS = []
+
+
+def _report(ok, cid, detail=""):
+    if ok:
+        print("OK %s" % cid)
+    else:
+        print("FAIL %s %s" % (cid, detail))
+    _RESULTS.append(bool(ok))
+    return ok
+
+
+def v1_manifest_lifecycle():
+    cid = "v1-manifest-lifecycle"
+    try:
+        observe.task_end()  # clean slate
+        st = observe.task_start(
+            "t209-verify-v1", meta={"case": "v1", "auth": "token=" + _TOKEN}
+        )
+        _V1_DIR.append(st["dir"])
+        tdir = st["dir"]
+        html = (
+            '<!doctype html><html><body style="margin:40px">'
+            "<button id='v1-btn' onclick='window._v1=(window._v1||0)+1'>go</button>"
+            "</body></html>"
+        )
+        runtime_h = runtime.h()
+        runtime_h.goto_url("data:text/html;charset=utf-8," + urllib.parse.quote(html))
+        bhkit.wait_until("document.readyState==='complete'", timeout=8, interval=0.15)
+        # JS-injected button (per spec): create it via page JS, then click it.
+        runtime_h.js(
+            "(()=>{var b=document.createElement('button');b.id='v1-js-btn';"
+            "b.textContent='JS';b.onclick=function(){window._v1js=(window._v1js||0)+1};"
+            "document.body.appendChild(b);return true})()"
+        )
+        bhkit.wait_until("document.getElementById('v1-js-btn') !== null", timeout=5)
+        # D-007: activate the daemon tab once after navigation, before coordinate clicks.
+        runtime_h.activate_tab(runtime_h.current_tab())
+        r1 = bhkit.click("#v1-js-btn", verify="window._v1js>=1")
+        if not r1.get("ok"):
+            raise AssertionError("click1 failed: %r" % (r1,))
+        r2 = bhkit.click("#v1-js-btn", verify="window._v1js>=2")
+        if not r2.get("ok"):
+            # D-007 retry: re-activate once and retry ONCE.
+            runtime_h.activate_tab(runtime_h.current_tab())
+            r2 = bhkit.click("#v1-js-btn", verify="window._v1js>=2")
+            if not r2.get("ok"):
+                raise AssertionError("click2 failed: %r" % (r2,))
+        if observe.task_note("token=" + _TOKEN) is not True:
+            raise AssertionError("task_note did not return True")
+        art_path = os.path.join(tdir, "v1-notes.txt")
+        with open(art_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("t209 v1 artifact\n")
+        art = observe.task_artifact(art_path)
+        if not art.get("sha256"):
+            raise AssertionError("artifact sha256 missing: %r" % (art,))
+        m = observe.task_end(status="ok", meta={"done": True})
+        if m.get("status") != "ok":
+            raise AssertionError("bad status: %r" % (m,))
+        mpath = os.path.join(tdir, "manifest.json")
+        with open(mpath, "r", encoding="utf-8") as f:
+            disk = json.load(f)
+        if disk.get("schema") != 1:
+            raise AssertionError("schema != 1: %r" % (disk,))
+        if not disk.get("started") or not disk.get("ended"):
+            raise AssertionError("started/ended missing: %r" % (disk,))
+        if disk.get("duration_s") is None or disk["duration_s"] < 0:
+            raise AssertionError("bad duration_s: %r" % (disk,))
+        counts = disk.get("counts") or {}
+        # lower-bound tolerant: the trace is SHARED with other agents
+        if counts.get("actions_total", 0) < 2:
+            raise AssertionError("actions_total < 2: %r" % (counts,))
+        h = hashlib.sha256()
+        with open(art_path, "rb") as f:
+            h.update(f.read())
+        arts = disk.get("artifacts") or []
+        if not arts or arts[0].get("sha256") != h.hexdigest():
+            raise AssertionError("artifact sha mismatch: %r vs %s" % (arts, h.hexdigest()))
+        with open(mpath, "r", encoding="utf-8") as f:
+            raw = f.read()
+        if _TOKEN in raw:
+            raise AssertionError("raw token leaked into manifest")
+        if _MASKED not in raw:
+            raise AssertionError("masked token missing from manifest")
+        return _report(True, cid)
+    except Exception as e:
+        observe.task_end()
+        return _report(False, cid, "%s: %s" % (type(e).__name__, e)[:200])
+
+
+def v2_redact_unit():
+    cid = "v2-redact-unit"
+    try:
+        rt = observe.redact_text
+        # (a) keyword-style values
+        assert rt("api_key=AAbb11CC22dd33EE44ff") == "api_key=AAbb…44ff"
+        assert rt('token: "AAbb11CC22dd33EE44ff"') == 'token: "AAbb…44ff"'
+        assert rt("password=abcdefgh") == "password=<redacted:8>"
+        assert rt("SECRET=AAbb11CC22dd33EE44ff") == "SECRET=AAbb…44ff"
+        # (b) standalone 40+ token with upper+lower+digit
+        tok = "Aa1" + "x" * 40
+        assert rt("key %s end" % tok) == "key Aa1x…xxxx end"
+        # a 40+ all-lowercase run looks like a hash → NOT masked
+        hexish = "a" * 44
+        assert rt("hash " + hexish) == "hash " + hexish
+        # (c) provider keys
+        sk = "sk-" + "B9" * 12
+        assert rt("k %s z" % sk) == "k sk-B…B9B9 z"
+        # clean string unchanged
+        clean = "plain text 123, no secrets!"
+        assert rt(clean) == clean
+        # idempotence
+        once = rt("token=AAbb11CC22dd33EE44ff key %s sk-%s" % (tok, "Zz9" * 10))
+        assert rt(once) == once, once
+        return _report(True, cid)
+    except Exception as e:
+        return _report(False, cid, "%s: %s" % (type(e).__name__, e)[:200])
+
+
+def v3_noop():
+    cid = "v3-noop"
+    try:
+        observe.task_end()  # ensure no task is active
+        assert observe.task_note("hello") is False
+        assert observe.task_artifact("/nonexistent/xyz-209") == {}
+        assert observe.task_end() == {}
+        return _report(True, cid)
+    except Exception as e:
+        return _report(False, cid, "%s: %s" % (type(e).__name__, e)[:200])
+
+
+def _find_task_dir(repo_root):
+    if _V1_DIR and os.path.isfile(os.path.join(_V1_DIR[0], "manifest.json")):
+        return _V1_DIR[0]
+    ws = os.environ.get("BH_AGENT_WORKSPACE") or os.path.join(repo_root, ".bh-workspace")
+    tasks = os.path.join(ws, "tasks")
+    try:
+        entries = sorted(os.listdir(tasks))
+    except OSError:
+        return None
+    for name in reversed(entries):
+        cand = os.path.join(tasks, name)
+        if os.path.isfile(os.path.join(cand, "manifest.json")):
+            return cand
+    return None
+
+
+def v4_inspector():
+    cid = "v4-inspector"
+    try:
+        kit_root = os.environ.get("BH_KIT_ROOT")
+        if not kit_root:
+            raise AssertionError("BH_KIT_ROOT not set")
+        repo_root = os.path.dirname(os.path.normpath(kit_root))
+        tdir = _find_task_dir(repo_root)
+        if not tdir:
+            raise AssertionError("no task dir with manifest.json found")
+        script = os.path.join(repo_root, "scripts", "inspect-trace.py")
+        p = subprocess.run(
+            [sys.executable, script, tdir, "--json"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if p.returncode != 0:
+            raise AssertionError("json mode exit=%s stderr=%s" % (p.returncode, p.stderr[-200:]))
+        data = json.loads(p.stdout)
+        if data.get("task") not in p.stdout:
+            raise AssertionError("task name missing from json output")
+        p2 = subprocess.run(
+            [sys.executable, script, tdir],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if p2.returncode != 0:
+            raise AssertionError("human mode exit=%s stderr=%s" % (p2.returncode, p2.stderr[-200:]))
+        return _report(True, cid)
+    except Exception as e:
+        return _report(False, cid, "%s: %s" % (type(e).__name__, e)[:200])
+
+
+def v5_artifact_missing():
+    cid = "v5-artifact-missing"
+    try:
+        observe.task_end()
+        observe.task_start("t209-verify-v5")
+        try:
+            observe.task_artifact("/nonexistent/xyz-209")
+            raise AssertionError("task_artifact did not raise for missing path")
+        except BhkitError:
+            pass
+        m = observe.task_end()
+        if m.get("status") != "ok" or not m.get("ended"):
+            raise AssertionError("task_end after failed artifact did not succeed: %r" % (m,))
+        return _report(True, cid)
+    except Exception as e:
+        observe.task_end()
+        return _report(False, cid, "%s: %s" % (type(e).__name__, e)[:200])
+
+
+def main():
+    v1_manifest_lifecycle()
+    v2_redact_unit()
+    v3_noop()
+    v4_inspector()
+    v5_artifact_missing()
+    n = len(_RESULTS)
+    ok = all(_RESULTS) and n >= 5
+    print("VERIFY_OBSERVE OK (n=%d)" % n if ok else "VERIFY_OBSERVE FAILED (n=%d)" % n)
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
