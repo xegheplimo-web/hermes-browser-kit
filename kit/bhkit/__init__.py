@@ -34,7 +34,7 @@ from .ops import (
     wait_for_tab,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "BhkitError",
