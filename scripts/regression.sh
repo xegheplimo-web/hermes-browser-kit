@@ -10,7 +10,7 @@
 #
 # Steps:
 #   1  py_compile kit/bhkit/*.py
-#   2  bhkit selftest (kit/bhkit/selftest.py — expect 21/21)
+#   2  bhkit selftest (kit/bhkit/selftest.py — expect N/N, N>=21, grows with modules)
 #   3  start tests/site/server.py (8811/8812) + wait for both ports to answe
 #   4  tests/verify_site.py via bhkit-run.sh (expect VERIFY_SITE OK)
 #   5  tests/verify_bhkit_site.py via bhkit-run.sh (expect BHKIT_SITE OK)
@@ -48,7 +48,7 @@ port_owner() {
 }
 
 pid_name() {
-  tasklist //FI "PID eq $1" //NH //FO CSV 2>/dev/null \
+  tasklist /FI "PID eq $1" /NH /FO CSV 2>/dev/null \
     | grep -v '^INFO:' | head -1 | cut -d, -f1 | tr -d '"'
 }
 
@@ -91,7 +91,7 @@ cleanup() {
     kill "${SERVER_PID}" 2>/dev/null
     sleep 0.5
     if kill -0 "${SERVER_PID}" 2>/dev/null; then
-      taskkill //PID "${SERVER_PID}" //F >/dev/null 2>&1 || true
+      taskkill /PID "${SERVER_PID}" /F >/dev/null 2>&1 || true
     fi
   fi
 }
@@ -116,8 +116,8 @@ step2_selftest() {
     return "$rc"
   fi
   echo "$out" | grep -q 'SELFTEST OK' || { echo "missing 'SELFTEST OK'"; return 1; }
-  echo "$out" | grep -q -- '--- 21/21 cases passed ---' \
-    || { echo "selftest did not report 21/21"; return 1; }
+  echo "$out" | awk -F'[ /]+' '/--- [0-9]+\/[0-9]+ cases passed ---/ { if ($2 == $3 && $2 >= 21) ok=1 } END { exit !ok }' \
+    || { echo "selftest did not report N/N cases passed (N>=21)"; return 1; }
   return 0
 }
 
@@ -187,7 +187,7 @@ step6_stop_site() {
     done
     if kill -0 "$SERVER_PID" 2>/dev/null; then
       echo "pid $SERVER_PID still alive — taskkill //F"
-      taskkill //PID "$SERVER_PID" //F >/dev/null 2>&1 || true
+      taskkill /PID "$SERVER_PID" /F >/dev/null 2>&1 || true
       sleep 0.5
     fi
     if kill -0 "$SERVER_PID" 2>/dev/null; then
@@ -231,7 +231,7 @@ main() {
   fi
 
   run_step "py_compile kit/bhkit/*.py" step1_py_compile
-  run_step "bhkit selftest (expect 21/21)" step2_selftest
+  run_step "bhkit selftest (N/N, N>=21)" step2_selftest
   run_step "start test site :8811/:8812" step3_start_site
   run_step "verify_site (raw helpers)" step4_verify_site
   run_step "verify_bhkit_site (bhkit E2E)" step5_bhkit_e2e
