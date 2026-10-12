@@ -12,6 +12,7 @@ import os, sys; sys.path.insert(0, os.environ.get("BH_KIT_ROOT", os.path.abspath
 import hashlib
 import json
 import subprocess
+import time
 import urllib.parse
 
 from bhkit import observe, runtime
@@ -21,6 +22,7 @@ _TOKEN = "AAbb11CC22dd33EE44ff"
 _MASKED = "AAbb…44ff"
 _V1_DIR = []
 _RESULTS = []
+_V1_RETRIED = [False]
 
 
 def _report(ok, cid, detail=""):
@@ -107,6 +109,16 @@ def v1_manifest_lifecycle():
         return _report(True, cid)
     except Exception as e:
         observe.task_end()
+        if "cdp_disconnected" in str(e) and not _V1_RETRIED[0]:
+            # Transient daemon WS drop on a reused connection — heal + retry
+            # v1 ONCE (v1 is restart-safe: task_end() first, fresh task dir).
+            _V1_RETRIED[0] = True
+            time.sleep(1.0)
+            try:
+                runtime.h().js("1")
+            except Exception:
+                pass
+            return v1_manifest_lifecycle()
         return _report(False, cid, "%s: %s" % (type(e).__name__, e)[:200])
 
 

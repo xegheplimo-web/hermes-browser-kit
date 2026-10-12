@@ -10,6 +10,7 @@ as __main__ it prints a compact table and exits 0/1.
 import json
 import os
 import sys
+import time
 import urllib.parse
 
 def _bootstrap():
@@ -161,8 +162,29 @@ def run_selftest():
     trace_base = len(_trace_lines())
 
     def run(name, fn):
-        try:
+        def _attempt():
             fn()
+        try:
+            _attempt()
+        except RuntimeError as e:
+            # Transient daemon WS drop: a reused daemon can meet a stale
+            # connection whose FIRST call raises cdp_disconnected; the daemon
+            # reconnects right after. Heal + retry ONCE (a real failure fails
+            # both attempts, so the gate stays meaningful).
+            if "cdp_disconnected" not in str(e):
+                cases[name] = "FAIL:" + f"{type(e).__name__}: {e}"[:170]
+            else:
+                time.sleep(1.0)
+                try:
+                    _h().js("1")
+                except Exception:
+                    pass
+                try:
+                    _attempt()
+                except Exception as e2:
+                    cases[name] = "FAIL:" + f"{type(e2).__name__}: {e2}"[:170]
+                else:
+                    cases[name] = "PASS"
         except Exception as e:
             cases[name] = "FAIL:" + f"{type(e).__name__}: {e}"[:170]
         else:

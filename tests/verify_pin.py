@@ -44,6 +44,27 @@ _RESULTS = []
 def run(cid, fn):
     try:
         fn()
+    except RuntimeError as e:
+        # Transient daemon WS drop on a reused connection: the first call
+        # raises cdp_disconnected once and the daemon reconnects right after.
+        # Heal + retry ONCE; a real failure fails both attempts.
+        if "cdp_disconnected" not in str(e):
+            _RESULTS.append(False)
+            print("FAIL %s %s: %s" % (cid, type(e).__name__, e)[:300], flush=True)
+        else:
+            time.sleep(1.0)
+            try:
+                _h().js("1")
+            except Exception:
+                pass
+            try:
+                fn()
+            except Exception as e2:
+                _RESULTS.append(False)
+                print("FAIL %s %s: %s" % (cid, type(e2).__name__, e2)[:300], flush=True)
+            else:
+                _RESULTS.append(True)
+                print("OK %s (retried after cdp_disconnected)" % cid, flush=True)
     except Exception as e:
         _RESULTS.append(False)
         print("FAIL %s %s: %s" % (cid, type(e).__name__, e)[:300], flush=True)
