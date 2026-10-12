@@ -347,8 +347,22 @@ def run_selftest():
         tid = _h().cdp("Target.createTarget", url="about:blank",
                        background=True)["targetId"]
         try:
-            t = wait_for_tab(exclude=before, timeout=6)
-            assert t["targetId"] == tid, (t, tid)
+            # A daemon-held about:blank tab can surface as "new" (reconnect,
+            # foreign session) — keep scanning, skipping strangers, until OUR
+            # targetId appears (bounded by the same 6 s budget).
+            seen = list(before)
+            deadline = time.time() + 6
+            found = None
+            while time.time() < deadline:
+                t = wait_for_tab(exclude=seen,
+                                 timeout=max(1, int(deadline - time.time())))
+                if t["targetId"] == tid:
+                    found = t
+                    break
+                if t["targetId"] not in seen:
+                    seen.append(t["targetId"])
+            assert found is not None,                 "our new tab never matched (%d other new tab(s) seen)" % (
+                    len(seen) - len(before))
         finally:
             _h().cdp("Target.closeTarget", targetId=tid)
 
