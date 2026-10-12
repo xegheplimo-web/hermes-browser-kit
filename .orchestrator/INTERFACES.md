@@ -117,6 +117,75 @@ Files:
     net_wait(url_substr, timeout=10.0) -> {"url", "status", "mimeType", "requestId"}
         waits for the RESPONSE of a request whose URL contains url_substr.
 
+### 2.6 M2 observability API (FROZEN signatures — added 2026-10-12, D-011)
+
+Module `kit/bhkit/observe.py` (owner T-209). No active task → helpers are no-ops (nested calls
+never raise into caller code). Offline-friendly: nothing here requires the harness except where
+noted; the inspector runs entirely offline.
+
+    task_start(name, dir=None, meta=None) -> dict
+        Create/activate the task log under `$BH_AGENT_WORKSPACE/tasks/<yyyymmdd-hhmmss>-<slug>/`
+        (override dir=), seed `manifest.json` {schema:1, task_id, name, started, meta (redacted)}.
+        Returns {"task_id","dir","manifest"}. Active task is in-process only.
+    task_note(text) -> bool                 # append a redacted note; False when no task
+    task_artifact(path, kind=None, note=None) -> dict
+        Register an existing file: {"name","path","kind","size","sha256","note"}; {} when no task;
+        BhkitError only when a task IS active and `path` does not exist.
+    task_end(status="ok", meta=None) -> dict
+        Finalize manifest: {ended, duration_s, status, counts:{actions_total, by_action, failures},
+        artifacts, notes}. counts derive from the trace-file segment ts∈[started,ended] when
+        tracing is on, else zeros. Clears the active task; returns the manifest dict.
+    redact_text(text) -> str
+        Deterministic masking of secret-looking substrings — rules (module docstring is canonical):
+        (a) value following api-key/secret/token/password-style words → first 4 + "…" + last 4;
+        (b) standalone `[A-Za-z0-9_\-]{40,}` tokens containing upper+lower+digit;
+        (c) `sk-` + `[A-Za-z0-9]{20,}` provider keys.
+        Short/edge matches → `<redacted:N>`. Applied automatically to task_start/task_end meta
+        and task_note text (recursive over string values).
+
+Selftest convention (M2 modules): a module may expose `selftest_cases() -> {name: callable}`;
+names globally unique (prefixes o_/x_/s_); callables run inside the harness and raise on
+failure; selftest.py appends them after c21 (hook added 2026-10-12 night, D-011).
+
+### 2.7 M2 network interception API (FROZEN signatures — added 2026-10-12, D-011)
+
+Module `kit/bhkit/intercept.py` (owner T-210). Pure CDP Fetch domain; interception is BOUNDED:
+only requests matching the enabled pattern pause — everything else continues untouched.
+
+    net_intercept_enable(url_substr=None, patterns=None, max_paused=25) -> dict
+        Fetch.enable (Request stage). url_substr → one `*<substr>*` pattern; patterns → raw CDP
+        pattern dicts (advanced, overrides url_substr). max_paused: on overflow the OLDEST paused
+        requests are auto-continued (checked on every intercept call in this module).
+        Returns {"enabled": True, "patterns": [...]}.
+    net_intercept_disable() -> dict          # net_release_all() FIRST, then Fetch.disable()
+    net_paused(limit=50) -> list[dict]       # {"requestId","url","method","resourceType","stage"}
+    net_continue(request_id=None, url_substr=None) -> dict
+        request_id → that one; url_substr → all paused matching; neither → all paused.
+        {"continued": n}
+    net_fulfill(request_id, status=200, body="", headers=None, content_type=None) -> dict
+        body str|bytes; content_type default "text/plain; charset=utf-8"; custom headers merge.
+    net_fail(request_id, reason="Failed") -> dict    # CDP errorReason: Failed|Aborted|TimedOut|...
+    net_release_all() -> dict                # continue every paused request — {"released": n}
+
+Bound ⚠: any paused request the caller forgets is released by net_intercept_disable /
+net_release_all; docs/INTERCEPTION.md instructs try/finally disable in user snippets.
+
+### 2.8 M2 session pin API (FROZEN signatures — added 2026-10-12, D-011)
+
+Module `kit/bhkit/session.py` (owner T-211). Tab-drift guard for shared/multi-session Chrome:
+the pinned tab persists across calls/snippets in `$BH_AGENT_WORKSPACE/bhkit-pin.json`.
+
+    pin_tab(target_id=None, url_substr=None, activate=False) -> dict
+        target_id → that tab; url_substr → first list_tabs() match; neither → harness current tab.
+        Persists {"targetId","url","title","ts"}; returns it + {"pinned": True}.
+        TargetNotFound when nothing matches.
+    pinned() -> dict | None                  # persisted pin record, or None
+    ensure_pinned(activate=False) -> dict
+        no pin → {"ok": False, "reason": "no-pin"}; target gone → {"ok": False, "reason": "gone"};
+        current tab ≠ pinned → switch_tab (+activate) → {"ok": True, "drifted": True};
+        else {"ok": True, "drifted": False}. Never raises on drift — reports it.
+    unpin() -> dict                          # {"ok": True, "removed": bool}
+
 ## 3. Test site contract (`tests/site/`, owner T-202)
 
 - Start: `<venv-python> tests/site/server.py` (stdlib-only). Ports: 8811 = main site, 8812 = cross-origin partner.
@@ -152,6 +221,11 @@ Files:
 - Partner page (8812 `/partner.html`): `#partner-input`, `#partner-btn`, `#partner-log`.
 - `/downloads/report.csv` — small text/csv, `Content-Disposition: attachment; filename="report.csv"`.
 - `/upload` (POST) — echoes JSON {ok, name, size}. `/api/slow` — ~1.5 s then `SLOW OK`.
+- M2 additions (T-210, added 2026-10-12 night): `#btn-api-gated` — button labelled `API gated`;
+  click → `fetch('/api/gated')`; success → text `GATED|<state>` into `#gated-result` +
+  `EV|api-gated|<state>|ok`; any failure (rejected fetch, non-2xx, bad JSON) → text `GATED|error` +
+  `EV|api-gated|error`. `GET /api/gated` → JSON `{"state":"LIVE","ts":<epoch_ms>}` (immediate).
+  Existing frozen IDs/behaviour unchanged.
 - Style: shared `/style.css` from both servers.
 
 ## 4. Bootstrap contract (owner T-203)
@@ -184,3 +258,6 @@ except Exception as _e:  # never break a browser_exec call
   creation; T-201/T-202/T-203 implement EXACTLY these surfaces.
 - 2026-10-12 — §2.5 added (M1 ops signatures frozen) + §2 version note + §3 closed-shadow/upload
   log notes updated by Hermes after live T-207 verification (selftest 21/21, E2E 21/21).
+- 2026-10-12 (night) — §2.6 (observe), §2.7 (interception), §2.8 (session pin) + §3 M2 additions
+  + selftest_cases convention note frozen by Hermes BEFORE M2 worktrees (D-011); T-209/T-210/T-211
+  implement EXACTLY these surfaces.

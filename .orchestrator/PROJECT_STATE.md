@@ -31,9 +31,15 @@ canvas_click / net_events / net_wait; bhkit 0.3.0; selftest 21/21 + E2E 21/21 + 
 - none — M1 COMPLETE (T-205, 2026-10-11) · T-208 complete (2026-10-12: deploy lib 0.3.0 +
   global bootstrap seed + skill `browser-control` v1.6.0).
 
+**M2 wave (2026-10-12 night) — IN FLIGHT:** surfaces frozen pre-wave (INTERFACES §2.6 observe /
+§2.7 interception / §2.8 session pin + §3 M2 site additions; D-011). Prep on main: selftest
+module-case hook + `__init__` fail-soft M2 imports (selftest re-verified 21/21 live). Lanes:
+T-210 → Devin · T-209 → Cline · T-211 → OpenCode, parallel worktrees; only T-210 touches the
+test site; integration wiring + regression + deploy 0.4.0 = Hermes.
+
 ## Next up
-- T-209 (M2/Milestone C): observability — manifest + artifacts + redaction + offline trace inspector.
-- T-210 (M2): bounded network interception (pause/continue/fulfill) — capture only today.
+- M2 wave IN FLIGHT (2026-10-12 night): T-209 observability · T-210 interception · T-211 session
+  pin — surfaces frozen pre-wave (D-011); integration + live acceptance + deploy 0.4.0 after merges.
 - T-206 (optional, backlog): Playwright sidecar spike — revisit only if a real task needs
   Playwright-only APIs (bhkit covers CDP flows).
 

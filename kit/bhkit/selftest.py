@@ -380,6 +380,28 @@ def run_selftest():
     run("c20_shadow_closed", c20_shadow_closed)
     run("c21_download_blob", c21_download_blob)
 
+    # M2 module cases (§2.6–§2.8 convention): each module may expose
+    # selftest_cases() -> {name: callable}; callables run inside the harness and
+    # raise on failure. Names must be globally unique (prefixes o_/x_/s_).
+    import importlib as _il
+    for _mod_name in ("bhkit.observe", "bhkit.intercept", "bhkit.session"):
+        try:
+            _mod = _il.import_module(_mod_name)
+        except ImportError:
+            continue
+        _hook = getattr(_mod, "selftest_cases", None)
+        if not callable(_hook):
+            continue
+        try:
+            _extra = _hook() or {}
+        except Exception as _e:  # a broken hook must not kill the whole run
+            _nm = "module:" + _mod_name
+            cases[_nm] = "FAIL:" + f"{type(_e).__name__}: {_e}"[:150]
+            print(f"{_nm:<28}{cases[_nm]}", flush=True)
+            continue
+        for _cn, _cf in _extra.items():  # pyright: ignore[reportAttributeAccessIssue]
+            run(_cn, _cf)
+
     return {"cases": cases, "ok": all(v == "PASS" for v in cases.values())}
 
 

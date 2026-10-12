@@ -60,3 +60,26 @@ __all__ = [
     "net_events",
     "net_wait",
 ]
+
+
+def _load_m2_modules():
+    """Fail-soft import of M2 modules (INTERFACES §2.6–§2.8) — optional until they land.
+
+    Each module exposes ``__all__``; present modules add their names to the package
+    surface AND to ``__all__`` so ``from bhkit import *`` (workspace bootstrap) picks
+    them up. Missing modules are skipped silently — import safety is a hard rule (§2.1).
+    """
+    import importlib
+    g = globals()
+    for name in ("observe", "intercept", "session"):
+        try:
+            mod = importlib.import_module("." + name, __name__)
+        except ImportError:
+            continue
+        exported = list(getattr(mod, "__all__", ()) or ())
+        g.update({n: getattr(mod, n) for n in exported})
+        g["__all__"] += [n for n in exported if n not in g["__all__"]]
+
+
+_load_m2_modules()
+del _load_m2_modules

@@ -104,3 +104,21 @@ One entry per binding decision. Newest at the bottom. Frozen interfaces/names ch
   upload/download/net_wait/shadow_click all present.
 - **Skill `browser-control` → v1.6.0:** M1 ops recipes + M1 pitfalls inline; case recipes (§8/§8b/
   §8c/§10) moved to `references/case-recipes.md` (body slimming per skill lint).
+
+## D-011 (2026-10-12, night) — M2 wave: lanes, frozen surfaces, concurrency protocol
+
+- Scope & lanes: T-209 observability (`observe.py` + offline inspector + redaction) → Cline;
+  T-210 bounded network interception (`intercept.py`, CDP Fetch domain) → Devin (exploratory);
+  T-211 session pin (`session.py`, tab-drift guard) → OpenCode. Worktrees T-209/T-210/T-211
+  branched from main at the pre-wave commit; parallel-safe by construction.
+- Frozen pre-wave (INTERFACES §2.6/§2.7/§2.8 + §3 M2 additions): the 3 modules are the ONLY M2
+  surface. No task edits `selftest.py` / `__init__.py` / `regression.sh` — prep edits (selftest
+  module-case hook `selftest_cases()`, fail-soft M2 imports in `__init__`) landed on main by
+  Hermes (selftest re-verified 21/21 live).
+- Concurrency protocol (shared Chrome :9222 + active user session): one daemon per task
+  (`bhkit-t209/-t210/-t211`); site ports 8811/8812 reserved to T-210 alone this wave; agents do
+  NOT run `scripts/regression.sh` (Hermes runs it at integration); `activate_tab` immediately
+  before coordinate clicks (D-007) and tolerate verify-retries — the window may be shared.
+- Integration (Hermes): merge order T-210 → T-209 → T-211, regression.sh wiring (steps for
+  verify_observe/verify_pin + count-agnostic selftest assert), deploy via installer, version
+  0.4.0, skill `browser-control` update, live acceptance, RUNS.jsonl + agent-matrix rows.
