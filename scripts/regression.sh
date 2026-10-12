@@ -11,11 +11,13 @@
 # Steps:
 #   1  py_compile kit/bhkit/*.py
 #   2  bhkit selftest (kit/bhkit/selftest.py — expect N/N, N>=21, grows with modules)
-#   3  start tests/site/server.py (8811/8812) + wait for both ports to answe
-#   4  tests/verify_site.py via bhkit-run.sh (expect VERIFY_SITE OK)
-#   5  tests/verify_bhkit_site.py via bhkit-run.sh (expect BHKIT_SITE OK)
-#   6  stop the server (exact PID) + verify both ports free again
-#   7  summary table + exit code
+#   3  tests/verify_observe.py via bhkit-run.sh (expect VERIFY_OBSERVE OK — manifest/redaction/inspector)
+#   4  tests/verify_pin.py via bhkit-run.sh (expect VERIFY_PIN OK — tab pin/drift, data: pages only)
+#   5  start tests/site/server.py (8811/8812) + wait for both ports to answer
+#   6  tests/verify_site.py via bhkit-run.sh (expect VERIFY_SITE OK)
+#   7  tests/verify_bhkit_site.py via bhkit-run.sh (expect BHKIT_SITE OK)
+#   8  stop the server (exact PID) + verify both ports free again
+#   9  summary table + exit code
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && { pwd -W 2>/dev/null || pwd; })"
@@ -84,7 +86,7 @@ run_step() {
   return 0
 }
 
-# Safety net: a failure inside steps 4/5 must still stop our own server.
+# Safety net: a failure inside steps 6/7 must still stop our own server.
 cleanup() {
   if [ -n "${SERVER_PID:-}" ] && kill -0 "${SERVER_PID}" 2>/dev/null; then
     echo "regression.sh: cleanup — stopping server pid=${SERVER_PID}"
@@ -118,6 +120,26 @@ step2_selftest() {
   echo "$out" | grep -q 'SELFTEST OK' || { echo "missing 'SELFTEST OK'"; return 1; }
   echo "$out" | awk -F'[ /]+' '/--- [0-9]+\/[0-9]+ cases passed ---/ { if ($2 == $3 && $2 >= 21) ok=1 } END { exit !ok }' \
     || { echo "selftest did not report N/N cases passed (N>=21)"; return 1; }
+  return 0
+}
+
+verify_observe_step() {
+  local out rc
+  out="$(bash scripts/bhkit-run.sh tests/verify_observe.py bhkit-obs 2>&1)"
+  rc=$?
+  echo "$out"
+  [ "$rc" -eq 0 ] || { echo "verify_observe exited $rc"; return "$rc"; }
+  echo "$out" | grep -q 'VERIFY_OBSERVE OK' || { echo "missing 'VERIFY_OBSERVE OK'"; return 1; }
+  return 0
+}
+
+verify_pin_step() {
+  local out rc
+  out="$(bash scripts/bhkit-run.sh tests/verify_pin.py bhkit-pin 2>&1)"
+  rc=$?
+  echo "$out"
+  [ "$rc" -eq 0 ] || { echo "verify_pin exited $rc"; return "$rc"; }
+  echo "$out" | grep -q 'VERIFY_PIN OK' || { echo "missing 'VERIFY_PIN OK'"; return 1; }
   return 0
 }
 
@@ -232,6 +254,8 @@ main() {
 
   run_step "py_compile kit/bhkit/*.py" step1_py_compile
   run_step "bhkit selftest (N/N, N>=21)" step2_selftest
+  run_step "verify_observe (manifest/redaction/inspector)" verify_observe_step
+  run_step "verify_pin (tab pin/drift)" verify_pin_step
   run_step "start test site :8811/:8812" step3_start_site
   run_step "verify_site (raw helpers)" step4_verify_site
   run_step "verify_bhkit_site (bhkit E2E)" step5_bhkit_e2e
@@ -244,13 +268,13 @@ main() {
     echo "$row"
     case "$row" in *": PASS"*) pass=$((pass + 1));; *) fail=$((fail + 1));; esac
   done
-  # Step 7 (card deliverable 2) = this summary + the process exit code.
+  # Step 9 (card deliverable 2) = this summary + the process exit code.
   # It passes iff every run step passed — i.e. the gate verdict is green.
   if [ "$fail" -eq 0 ]; then
-    echo "STEP 7: PASS — summary + exit code (all 6 run steps green)"
+    echo "STEP 9: PASS — summary + exit code (all 8 run steps green)"
     pass=$((pass + 1))
   else
-    echo "STEP 7: FAIL — summary + exit code (see failing steps above)"
+    echo "STEP 9: FAIL — summary + exit code (see failing steps above)"
     fail=$((fail + 1))
   fi
   echo "steps passed: $pass / $((pass + fail))"
