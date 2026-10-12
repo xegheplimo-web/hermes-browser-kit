@@ -350,6 +350,126 @@ def b21_canvas_offset():
         raise AssertionError("canvas_click returned %r" % (res,))
 
 
+# --- M2 (INTERFACES §2.7): bounded network interception via CDP Fetch ---------
+def _gated_click():
+    """Real click on #btn-api-gated; on failure re-activate the tab and retry
+    ONCE (D-007/D-011: the shared window's activation can be stolen mid-run)."""
+    try:
+        return bhkit.click("#btn-api-gated")
+    except Exception:
+        activate_tab(current_tab())
+        return bhkit.click("#btn-api-gated")
+
+
+def _gated_wait_paused(url_substr="/api/gated", timeout=5.0):
+    """Poll net_paused() until a paused request whose URL contains url_substr
+    shows; returns its requestId (None on timeout)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for r in bhkit.net_paused():
+            if url_substr in (r.get("url") or ""):
+                return r["requestId"]
+        time.sleep(0.2)
+    return None
+
+
+def _gated_wait_result(text, timeout=8.0):
+    return bhkit.wait_until(
+        "document.getElementById('gated-result').textContent==='%s'" % text,
+        timeout=timeout, message="gated-result != %s" % text)
+
+
+def b22_intercept_continue():
+    st = bhkit.net_intercept_enable(url_substr="/api/gated")
+    if not st.get("enabled"):
+        raise AssertionError("net_intercept_enable -> %r" % (st,))
+    try:
+        _gated_click()
+        rid = _gated_wait_paused()
+        if not rid:
+            raise AssertionError("no paused /api/gated request within 5s")
+        res = bhkit.net_continue(request_id=rid)
+        if res.get("continued") != 1:
+            raise AssertionError("net_continue -> %r" % (res,))
+        if not _gated_wait_result("GATED|LIVE"):
+            raise AssertionError("wait_until returned falsy for GATED|LIVE")
+    finally:
+        bhkit.net_intercept_disable()  # a stuck pause must never hang the run
+    if bhkit.net_paused() != []:
+        raise AssertionError("net_paused() not empty after disable")
+
+
+def b23_intercept_fulfill():
+    st = bhkit.net_intercept_enable(url_substr="/api/gated")
+    if not st.get("enabled"):
+        raise AssertionError("net_intercept_enable -> %r" % (st,))
+    try:
+        _gated_click()
+        rid = _gated_wait_paused()
+        if not rid:
+            raise AssertionError("no paused /api/gated request within 5s")
+        res = bhkit.net_fulfill(rid, body='{"state":"MOCKED","ts":1}',
+                                content_type="application/json")
+        if not res.get("ok"):
+            raise AssertionError("net_fulfill -> %r" % (res,))
+        if not _gated_wait_result("GATED|MOCKED"):
+            raise AssertionError("wait_until returned falsy for GATED|MOCKED")
+    finally:
+        bhkit.net_intercept_disable()
+
+
+def b24_intercept_fail():
+    st = bhkit.net_intercept_enable(url_substr="/api/gated")
+    if not st.get("enabled"):
+        raise AssertionError("net_intercept_enable -> %r" % (st,))
+    try:
+        _gated_click()
+        rid = _gated_wait_paused()
+        if not rid:
+            raise AssertionError("no paused /api/gated request within 5s")
+        res = bhkit.net_fail(rid)
+        if not res.get("ok"):
+            raise AssertionError("net_fail -> %r" % (res,))
+        if not _gated_wait_result("GATED|error"):
+            raise AssertionError("wait_until returned falsy for GATED|error")
+    finally:
+        bhkit.net_intercept_disable()
+
+
+def b25_unmatched_continues():
+    st = bhkit.net_intercept_enable(url_substr="/api/never-match-xyz")
+    if not st.get("enabled"):
+        raise AssertionError("net_intercept_enable -> %r" % (st,))
+    try:
+        _gated_click()
+        if not _gated_wait_result("GATED|LIVE"):
+            raise AssertionError("unmatched request did not complete normally")
+        if bhkit.net_paused() != []:
+            raise AssertionError("unmatched request was paused")
+    finally:
+        bhkit.net_intercept_disable()
+
+
+def b26_release_on_disable():
+    st = bhkit.net_intercept_enable(url_substr="/api/gated")
+    if not st.get("enabled"):
+        raise AssertionError("net_intercept_enable -> %r" % (st,))
+    try:
+        _gated_click()
+        rid = _gated_wait_paused()
+        if not rid:
+            raise AssertionError("no paused /api/gated request within 5s")
+        d = bhkit.net_intercept_disable()  # must release the pending hold
+        if d.get("released", 0) < 1:
+            raise AssertionError("disable released %r (expected >=1)" % d)
+        if not _gated_wait_result("GATED|LIVE"):
+            raise AssertionError("released request did not complete")
+    finally:
+        bhkit.net_intercept_disable()
+    if bhkit.net_paused() != []:
+        raise AssertionError("net_paused() not empty after disable")
+
+
 CASES = [
     ("b1-load", c1_load),
     ("b2-delayed", c2_delayed),
@@ -372,6 +492,11 @@ CASES = [
     ("b19-net-wait", b19_net_wait),
     ("b20-frame-eval", b20_frame_eval),
     ("b21-canvas-offset", b21_canvas_offset),
+    ("b22-intercept-continue", b22_intercept_continue),
+    ("b23-intercept-fulfill", b23_intercept_fulfill),
+    ("b24-intercept-fail", b24_intercept_fail),
+    ("b25-unmatched-continues", b25_unmatched_continues),
+    ("b26-release-on-disable", b26_release_on_disable),
 ]
 
 

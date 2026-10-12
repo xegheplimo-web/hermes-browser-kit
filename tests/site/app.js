@@ -133,3 +133,34 @@ document.getElementById("overlay-btn").addEventListener("click", function () {
   log("overlay-btn");
 });
 
+// M2 (T-210): #btn-api-gated + #gated-result — bounded-interception target
+// (INTERFACES §3 M2 additions). Injected here so index.html stays untouched.
+// Success -> #gated-result "GATED|<state>" + EV|api-gated|<state>|ok;
+// any failure (rejection, non-2xx, bad JSON) -> "GATED|error" + EV|api-gated|error.
+(function () {
+  var b = document.createElement("button");
+  b.id = "btn-api-gated";
+  b.textContent = "API gated";
+  var out = document.createElement("div");
+  out.id = "gated-result";
+  var logEl = document.getElementById("log");
+  document.body.insertBefore(b, logEl);
+  document.body.insertBefore(out, logEl);
+  b.addEventListener("click", function () {
+    fetch("/api/gated").then(function (r) {
+      if (!r.ok) throw new Error("http " + r.status);
+      return r.json();
+    }).then(function (j) {
+      var state = j && j.state;
+      if (typeof state !== "string" || !state) throw new Error("bad json");
+      out.textContent = "GATED|" + state;
+      log("api-gated|" + state);
+    }).catch(function () {
+      out.textContent = "GATED|error";
+      var li = document.createElement("li");
+      li.textContent = "EV|api-gated|error";
+      logEl.appendChild(li);
+    });
+  });
+})();
+

@@ -72,6 +72,11 @@ Exit code 0 + stdout `VERIFY_SITE OK (n=11)` = all checks passed. Any failure pr
 - `#sticky-overlay` — fixed 50 px overlay (z-index 9999) deliberately covering `#overlay-btn` (~30 px from top): naive click hits the overlay; scroll-then-click succeeds.
 - `POST /upload` — echoes `{"ok":true,"name":<file name>,"size":<bytes>}`.
 - `GET /downloads/report.csv` — `text/csv` with `Content-Disposition: attachment; filename="report.csv"`.
+- `#btn-api-gated` + `#gated-result` (M2, T-210) — click fetches `GET /api/gated`
+  (immediate `{"state":"LIVE","ts":<ms>}`); success → `GATED|LIVE` +
+  `EV|api-gated|LIVE|ok`, any failure → `GATED|error` + `EV|api-gated|error`.
+  Exercised by `verify_bhkit_site.py` cases `b22`–`b26` (intercept continue /
+  fulfill / fail / unmatched-passthrough / release-on-disable).
 
 ## Regression (T-204)
 
