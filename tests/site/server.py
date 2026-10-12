@@ -63,6 +63,12 @@ class SiteHandler(BaseHTTPRequestHandler):
         elif path == "/api/slow":
             time.sleep(1.5)
             self._send("SLOW OK", "text/plain; charset=utf-8")
+        elif path == "/api/gated":
+            # M2 (T-210): immediate JSON — the interception E2E target.
+            self._send(
+                json.dumps({"state": "LIVE", "ts": int(time.time() * 1000)}),
+                "application/json; charset=utf-8",
+            )
         else:
             self.send_error(404, "not found: %s" % path)
 
