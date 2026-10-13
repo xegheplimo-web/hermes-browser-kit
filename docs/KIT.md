@@ -128,9 +128,14 @@ copied verbatim):
     click_text(text, verify=None, **kw) -> dict                    # click({"text": text}, ...)
         target forms: "<css>" | {"text": str, "tag": optional} | {"css": str, "index": int=0} | {"x": n, "y": n}
         flow: resolve → scrollIntoView → real mouse click at box center (Input.dispatchMouseEvent
-        move→press→release) → settle → verify. On resolve/verify failure: fresh re-resolve, retry.
+        press→release) → settle → verify. On resolve/verify failure: fresh re-resolve, retry.
+        covered center → clean-point scan (bounded candidates inside box ∩ viewport,
+        one round-trip) → real mouse click on the first clean point; no clean point →
+        synthetic JS fallback (via="js").
         verify: None = click dispatched cleanly; JS string / callable = waited via wait_until.
-        returns {"ok": True, "attempts": n, "box": {x,y,w,h}, "url": str, "via": "mouse"|"js"}
+        returns {"ok": True, "attempts": n, "box": {x,y,w,h}, "url": str,
+                 "via": "mouse"|"js", "covered": bool,
+                 "point"?: {"x","y"}, "scan"?: {"used": bool, "candidates": n}}
     type_into(target, text, verify=None, clear=True, submit=False, timeout=8.0) -> dict
         real-click focus → clear (select-all + insertText) → Input.insertText (multiline ok) →
         verify default: element value/innerText == text. submit=True: press Enter after verify.
@@ -162,6 +167,21 @@ copied verbatim):
 
 Exceptions (frozen): `BhkitError` (base), `WaitTimeout`, `TargetNotFound`,
 `VerifyFailed`. See `.orchestrator/INTERFACES.md` §2.2.
+
+#### Click result keys (§2.9, additive)
+
+- `"via"`: `"mouse"` = a real press/release was dispatched; `"js"` = the
+  synthetic activation fallback ran.
+- `"covered"`: `True` = the box center was NOT reachable
+  (`elementFromPoint` hit something outside the target subtree), regardless
+  of the mechanism that delivered the click.
+- `"point"`: the viewport point actually clicked; present on every
+  mouse-backed path (plain center, scan pick, `{x,y}` target), absent on
+  JS-fallback paths.
+- `"scan"`: present ONLY when the covered-center branch ran.
+  `{"used": True, "candidates": n}` = a clean point was found among `n`
+  probed candidates and clicked for real; `{"used": False, ...}` = every
+  candidate was covered too, so the JS fallback followed.
 
 ## 6. Trace
 
@@ -195,3 +215,7 @@ Full contract: `.orchestrator/INTERFACES.md` §2.4.
   Hermes `_workspace_dir` copies it into every fresh workspace. If a call still
   reports `NameError: wait_until`, write the §3 snippet into the workspace's
   `agent_helpers.py` manually — the next call auto-imports.
+- **`scan.used=true` but the wrong element still received the click?** An
+  overlay deliberately covers the target's center and the scan picked the
+  nearest clean edge point — check who owns the overlay and its z-order; if
+  the overlay must win, target it directly instead.

@@ -69,3 +69,28 @@ body {
 #partner-log, #child-log {
   margin-top: 190px;
 }
+
+/* M3 (T-213, INTERFACES §3): #part-cover-overlay is a SIBLING covering only
+   #btn-part-cover's central region (~60% x ~50%), z-index above, default
+   pointer events — elementFromPoint at the center reaches the overlay while
+   edge/corner points reach the button. */
+#part-cover-wrap {
+  position: relative;
+  display: inline-block;
+  margin: 8px 0;
+}
+
+#btn-part-cover {
+  width: 160px;
+  height: 48px;
+}
+
+#part-cover-overlay {
+  position: absolute;
+  left: 20%;
+  top: 25%;
+  width: 60%;
+  height: 50%;
+  background: rgba(0, 0, 0, 0.06);
+  z-index: 5;
+}

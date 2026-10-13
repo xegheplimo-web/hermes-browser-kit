@@ -217,6 +217,38 @@ def _rebox(spec) -> "dict | None":
     return box if isinstance(box, dict) else None
 
 
+def _scan_clean_point(spec, box):
+    """Bounded clean-point scan inside box ∩ viewport (§2.9, D-012): ONE
+    _eval round-trip. Probes up to 16 candidate points (center, edge
+    midpoints + corners inset ~10%, then a small inner grid); the FIRST
+    candidate whose elementFromPoint lands in the target subtree wins
+    (same containment rule as _rebox.hitOk). Candidates outside the
+    viewport are skipped. Returns {"used", "px", "py", "n"}; used=False
+    means no clean point exists and the caller takes the JS fallback.
+    """
+    res = _eval(
+        "const e=bhPick(" + json.dumps(spec) + ");if(!e)return{used:false,n:0};"
+        "const B=" + json.dumps(
+            {"x": box["x"], "y": box["y"], "w": box["w"], "h": box["h"]}) + ";"
+        "const IW=innerWidth-1,IH=innerHeight-1;"
+        "const FR=[[.5,.5],[.5,.1],[.5,.9],[.1,.5],[.9,.5],"
+        "[.1,.1],[.9,.1],[.1,.9],[.9,.9],"
+        "[.25,.25],[.75,.25],[.25,.75],[.75,.75],"
+        "[.5,.25],[.25,.5],[.75,.5]];"
+        "const seen={};let n=0;"
+        "for(const f of FR){"
+        "const px=B.x+B.w*f[0],py=B.y+B.h*f[1];"
+        "if(px<0||px>IW||py<0||py>IH)continue;"
+        "const k=Math.round(px)+','+Math.round(py);if(seen[k])continue;"
+        "seen[k]=1;n++;"
+        "const h=document.elementFromPoint(px,py);"
+        "if(h&&(h===e||e.contains(h)))return{used:true,px:px,py:py,n:n};"
+        "}"
+        "return{used:false,n:n};"
+    )
+    return res if isinstance(res, dict) else {"used": False, "n": 0}
+
+
 def _mouse_click(x, y):
     """Real mouse click at viewport (x,y): press -> release.
 
@@ -414,17 +446,22 @@ def click(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
     Flow per attempt: resolve -> scrollIntoView -> settle -> re-read box ->
     hit-test the box center (document.elementFromPoint, Playwright-style
     "receives events") -> real mouse press/release only when the center
-    reaches the target; a covered center or a zero-size box falls back to
-    synthetic activation (bhActivate; via="js"; covered=True when coverage
-    was the reason — at an uncovered center mouse clicks stay the default,
-    so a covering overlay can never silently eat a click meant for the
-    target) -> settle -> verify.
+    reaches the target; a covered center first runs the §2.9 clean-point
+    scan (bounded candidates inside box ∩ viewport, ONE round-trip) and a
+    real mouse click lands on the first clean point found; only when no
+    clean point exists — or the box is zero-size — does it fall back to
+    synthetic activation (bhActivate; via="js"; covered=True whenever the
+    center was unreachable, so a covering overlay can never silently eat a
+    click meant for the target) -> settle -> verify.
     verify=None means "box existed and click dispatched"; a JS string/callable
     is awaited via wait_until semantics inside the retry loop — VerifyFailed
     is raised only after the last attempt, TargetNotFound when resolution
     never succeeded. Before each retry the tab is re-activated (D-007: a
     deactivated tab silently swallows coordinate clicks).
-    Returns {"ok", "attempts", "box": {x,y,w,h}, "url", "via", "covered"}.
+    Returns {"ok", "attempts", "box": {x,y,w,h}, "url", "via", "covered",
+    "point"?: {x,y}, "scan"?: {"used", "candidates"}} — point = the
+    actually clicked point on every mouse-backed path (absent on js);
+    scan is present only when the covered-center branch ran.
     """
     t0 = time.time()
     tries = max(1, int(attempts))
@@ -434,21 +471,32 @@ def click(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
             spec, meta, box = _point(target, settle)
             via = "mouse"
             covered = False
+            point = None
+            scan = None
             if _is_point(spec):
                 _mouse_click(box["cx"], box["cy"])
+                point = {"x": box["cx"], "y": box["cy"]}
             elif not (box["w"] > 0 and box["h"] > 0):
                 if not _js_click(spec):
                     raise TargetNotFound(f"target vanished before click: {target!r} at {_url()}")
                 via = "js"
             elif box.get("hitOk"):
                 _mouse_click(box["cx"], box["cy"])
+                point = {"x": box["cx"], "y": box["cy"]}
             else:
-                # Center covered by another element: a real mouse click would
-                # land on whatever covers it — synthesize on the target.
-                if not _js_click(spec):
-                    raise TargetNotFound(f"target vanished before click: {target!r} at {_url()}")
-                via = "js"
+                # Center covered by another element (§2.9): scan for a clean
+                # point inside the target first — a real click there still
+                # reaches it. Only when no clean point exists do we
+                # synthesize on the target.
                 covered = True
+                scan = _scan_clean_point(spec, box)
+                if scan.get("used"):
+                    _mouse_click(scan["px"], scan["py"])
+                    point = {"x": scan["px"], "y": scan["py"]}
+                else:
+                    if not _js_click(spec):
+                        raise TargetNotFound(f"target vanished before click: {target!r} at {_url()}")
+                    via = "js"
             time.sleep(settle)
             if verify is not None:
                 _run_verify(verify, timeout)
@@ -460,6 +508,11 @@ def click(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
                 "via": via,
                 "covered": covered,
             }
+            if point is not None:
+                result["point"] = point
+            if scan is not None:
+                result["scan"] = {"used": bool(scan.get("used")),
+                                  "candidates": int(scan.get("n") or 0)}
             runtime.trace_event("click", target, True, attempt,
                                 time.time() - t0, verify)
             runtime.recorder_notify("click_at_xy", (box["cx"], box["cy"]))

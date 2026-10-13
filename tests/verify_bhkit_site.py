@@ -470,6 +470,31 @@ def b26_release_on_disable():
         raise AssertionError("net_paused() not empty after disable")
 
 
+# --- M3 (INTERFACES §2.9): clean-point scan on a partially covered target ---
+def b27_click_part_cover():
+    res = bhkit.click("#btn-part-cover")
+    if not res.get("ok"):
+        raise AssertionError("click returned %r" % (res,))
+    if res.get("via") != "mouse":
+        raise AssertionError("via=%r (expected 'mouse')" % res.get("via"))
+    if res.get("covered") is not True:
+        raise AssertionError("covered=%r (expected True)" % res.get("covered"))
+    scan = res.get("scan")
+    if not isinstance(scan, dict) or scan.get("used") is not True:
+        raise AssertionError("scan=%r (expected used=True)" % (scan,))
+    p = res.get("point")
+    b = res.get("box") or {}
+    if not (isinstance(p, dict) and
+            b.get("x", 0) <= p.get("x", -1) <= b.get("x", 0) + b.get("w", 0) and
+            b.get("y", 0) <= p.get("y", -1) <= b.get("y", 0) + b.get("h", 0)):
+        raise AssertionError("point %r not inside box %r" % (p, b))
+    v = bhkit.wait_until(verify_log("part-cover"), timeout=5,
+                         message="no EV|part-cover|ok line")
+    if not v:
+        raise AssertionError("wait_until returned %r" % (v,))
+    print("     b27 click result: %r" % (res,))
+
+
 CASES = [
     ("b1-load", c1_load),
     ("b2-delayed", c2_delayed),
@@ -497,6 +522,7 @@ CASES = [
     ("b24-intercept-fail", b24_intercept_fail),
     ("b25-unmatched-continues", b25_unmatched_continues),
     ("b26-release-on-disable", b26_release_on_disable),
+    ("b27-click-part-cover", b27_click_part_cover),
 ]
 
 
