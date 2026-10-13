@@ -26,8 +26,9 @@ DECISIONS entry. Agents must not silently change frozen surfaces.
 ## 2. bhkit package (owner T-201 in M0; path `kit/bhkit/` → deploy `%LOCALAPPDATA%\hermes\lib\bhkit\`)
 
 Files:
-- `kit/bhkit/__init__.py` — public re-exports; `__version__ = "0.3.0"` (0.1.0 core → 0.2.0 click
-  hardening + D-007 → 0.3.0 M1 ops).
+- `kit/bhkit/__init__.py` — public re-exports; `__version__ = "0.5.0"` (0.1.0 core → 0.2.0 click
+  hardening + D-007 → 0.3.0 M1 ops → 0.4.0 M2 observe/intercept/session → 0.5.0 M3 click
+  clean-point scan + task persistence).
 - `kit/bhkit/runtime.py` — internals: lazy harness access + trace/recorder bridge.
 - `kit/bhkit/core.py` — public API (below).
 - `kit/bhkit/selftest.py` — `run_selftest() -> {"cases": {name: "PASS"|"FAIL:<why>"}, "ok": bool}`,
@@ -186,6 +187,48 @@ the pinned tab persists across calls/snippets in `$BH_AGENT_WORKSPACE/bhkit-pin.
         else {"ok": True, "drifted": False}. Never raises on drift — reports it.
     unpin() -> dict                          # {"ok": True, "removed": bool}
 
+### 2.9 M3 click hardening — clean-point scan (FROZEN — added 2026-10-13, D-012; amends §2.3)
+
+Amendment to the §2.3 `click` flow. Signatures unchanged; the result dict gains additive keys.
+
+- Covered center (box has area, hitOk=False): BEFORE the synthetic-JS fallback, scan for a clean
+  click point inside the target box ∩ viewport — bounded candidate set (≤16 points; exact
+  candidate list/order is an implementation detail), first candidate whose
+  `document.elementFromPoint` lands in the target subtree wins → real mouse press/release there.
+  No clean point → existing JS fallback (unchanged, `via="js"`).
+- Uncovered center → unchanged (real mouse at center). `{x,y}` targets → unchanged.
+- Result additions: `"point": {"x","y"}` = the actually clicked point on mouse-backed paths
+  (plain center, scan, `{x,y}` targets); absent on JS-fallback paths. `"scan":
+  {"used": bool, "candidates": n}` present ONLY when the covered-center branch ran
+  (`used=False` = no clean point found, JS fallback followed). `"covered"`: True = the center
+  was NOT reachable (regardless of the mechanism used); `"via"` reports the mechanism.
+- Retry/verify/reactivate/settle semantics and the trace contract (§2.4 — still exactly one
+  line per click) are UNCHANGED (D-007 re-activation included).
+
+### 2.10 M3 task persistence across calls (FROZEN — added 2026-10-13, D-012; amends §2.6)
+
+Amends §2.6 — the "Active task is in-process only" clause is SUPERSEDED. Signatures unchanged.
+
+- Pointer file `<workspace>/bhkit-task.json` (same pattern as §2.8 pin):
+  `{"schema":1,"task_id","dir","name","started","ts"}` — written by `task_start`, removed by
+  `task_end`.
+- Lazy resume: `task_note` / `task_artifact` / `task_end`, when no in-process active task
+  (fresh interpreter — the browser_exec agent loop), resume from the pointer: read pointer →
+  load `<dir>/manifest.json` → proceed. Missing/unreadable pointer, missing dir/manifest →
+  behave EXACTLY as "no active task" (`False` / `{}` / `{}`); resume never raises.
+- Incremental persistence: `task_note` / `task_artifact` write the updated `manifest.json`
+  immediately (notes/artifacts arrays present on disk before `task_end`).
+- `task_start` supersedes: a previous task — in-process active OR on-disk pointer — is finalized
+  first with `status="superseded"` (+ended/duration_s/counts, notes/artifacts kept); then the
+  new task starts. The manifest stays valid JSON at all times; supersede never raises.
+- `task_end`: resume if needed → finalize as §2.6 (ended, duration_s, status, counts, artifacts,
+  notes, meta_end) → write → remove pointer (missing pointer OK) → return the manifest. No task
+  anywhere → `{}`.
+- Concurrency: single-writer assumption (no locking) — unchanged in spirit from §2.6.
+- Selftest: `o4_*` proves cross-process persistence (two fresh subprocesses, isolated
+  BH_AGENT_WORKSPACE: start+note → note+end, disk read-back, pointer removed); `o5_*` proves
+  supersede (in-process and stale-pointer variants). verify_observe gains a cross-process case.
+
 ## 3. Test site contract (`tests/site/`, owner T-202)
 
 - Start: `<venv-python> tests/site/server.py` (stdlib-only). Ports: 8811 = main site, 8812 = cross-origin partner.
@@ -226,6 +269,13 @@ the pinned tab persists across calls/snippets in `$BH_AGENT_WORKSPACE/bhkit-pin.
   `EV|api-gated|<state>|ok`; any failure (rejected fetch, non-2xx, bad JSON) → text `GATED|error` +
   `EV|api-gated|error`. `GET /api/gated` → JSON `{"state":"LIVE","ts":<epoch_ms>}` (immediate).
   Existing frozen IDs/behaviour unchanged.
+- M3 additions (T-213, added 2026-10-13, D-012): `#btn-part-cover` — button labelled `Part
+  covered`; a SIBLING overlay div `#part-cover-overlay` (NOT a descendant of the button)
+  positioned over ONLY the button's central region (~60% width × ~50% height, z-index above it,
+  low-opacity background, default pointer events — it MUST intercept `elementFromPoint` at the
+  center; no `pointer-events:none`). Center hit-test reaches the overlay; edge/corner points
+  reach the button. A real click on a clean point → `EV|part-cover|ok`. (E2E b27 asserts the
+  event AND that bhkit `click` returned `via="mouse"` with `scan.used=true`.)
 - Style: shared `/style.css` from both servers.
 
 ## 4. Bootstrap contract (owner T-203)
@@ -261,3 +311,6 @@ except Exception as _e:  # never break a browser_exec call
 - 2026-10-12 (night) — §2.6 (observe), §2.7 (interception), §2.8 (session pin) + §3 M2 additions
   + selftest_cases convention note frozen by Hermes BEFORE M2 worktrees (D-011); T-209/T-210/T-211
   implement EXACTLY these surfaces.
+- 2026-10-13 — §2.9 (click clean-point scan), §2.10 (task persistence) + §3 M3 addition
+  (`#btn-part-cover`) frozen by Hermes BEFORE M3 worktrees (D-012); T-212/T-213 implement
+  EXACTLY these surfaces. T-213 owns `selftest.py` (c22) this wave.

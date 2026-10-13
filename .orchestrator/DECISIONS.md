@@ -122,3 +122,27 @@ One entry per binding decision. Newest at the bottom. Frozen interfaces/names ch
 - Integration (Hermes): merge order T-210 → T-209 → T-211, regression.sh wiring (steps for
   verify_observe/verify_pin + count-agnostic selftest assert), deploy via installer, version
   0.4.0, skill `browser-control` update, live acceptance, RUNS.jsonl + agent-matrix rows.
+
+## D-012 (2026-10-13) — M3 wave: agent-loop resilience (task persistence + click clean-point scan)
+
+- Evidence (live, 2026-10-13 morning): (1) deployed 0.4.0 — `task_note`/`task_end` called from a
+  later browser_exec call are no-ops (task state in-process only) and the manifest is left
+  unfinalized; (2) a covered button center routed a click into an overlay during the Binance
+  Square posting flow — recovery needed a manual clean-point scan; 0.4.0 offers only the
+  synthetic-JS fallback.
+- Scope & lanes: T-212 task persistence (`observe.py` + `verify_observe.py` + `OBSERVABILITY.md`)
+  → OpenCode (closest analog T-211 pin persistence, 1/1 clean; Cline wall-timed-out on observe
+  work before). T-213 click clean-point scan (`core.py` + `selftest.py` + `tests/site/**` +
+  E2E + `KIT.md`) → Devin (core-primitive lane; T-201/T-210 precedents clean). Worktrees
+  T-212/T-213 branched from this freeze commit; parallel-safe by construction (disjoint files).
+- Frozen pre-wave: INTERFACES §2.9 (click amendment — signatures unchanged, additive result
+  keys), §2.10 (task persistence — §2.6 "in-process only" superseded), §3 M3 site addition.
+  T-213 owns `selftest.py` (c22); T-212 uses the module hook only. Neither task touches
+  `__init__.py` or `regression.sh` (count-agnostic asserts already tolerate growth).
+- Concurrency protocol (shared Chrome :9222 + active user session): one daemon per task
+  (`bhkit-t212` / `bhkit-t213`); site ports 8811/8812 reserved to T-213; agents do NOT run
+  `scripts/regression.sh` (Hermes runs it serially at integration); `activate_tab` after goto
+  before site clicks (D-007); never touch `binance.com` tabs.
+- Integration (Hermes, tracked as T-214): verify + merge T-212 → T-213 → regression 9/9 ×2 →
+  release 0.5.0 → deploy via installer → browser_exec live acceptance (cross-call task
+  lifecycle + click scan) → skill `browser-control` update.

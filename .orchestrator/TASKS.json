@@ -1,8 +1,8 @@
 {
   "meta": {
     "project": "hermes-browser-kit",
-    "updated": "2026-10-12",
-    "milestone": "M2",
+    "updated": "2026-10-13",
+    "milestone": "M3",
     "worktrees_root": "E:/hermes-browser-kit-worktrees",
     "prompts_root": "E:/hermes-browser-kit-worktrees/_prompts",
     "status_legend": [
@@ -128,25 +128,6 @@
         "T-204",
         "T-205"
       ]
-    }
-  ],
-  "backlog": [
-    {
-      "id": "T-205",
-      "title": "Hermes live acceptance: deploy via installer + real-site run + skill browser-control update",
-      "agent": "hermes",
-      "deps": [
-        "T-204",
-        "T-203"
-      ]
-    },
-    {
-      "id": "T-206",
-      "title": "Playwright sidecar spike (connect_over_cdp, per-task attach) — optional",
-      "agent": "tbd",
-      "deps": [
-        "T-205"
-      ]
     },
     {
       "id": "T-208",
@@ -163,7 +144,9 @@
       "title": "M2 (Milestone C): observability — observe.py (task manifest + artifacts + redaction) + offline trace inspector + verify_observe + docs",
       "agent": "cline",
       "model": "longcat-2.5-preview-free",
-      "status": "dispatched",
+      "status": "done",
+      "note": "run1 provider stream death (no writes); run2 wall-timeout with all deliverables on disk — Hermes verified + committed (salvage-per-evidence)",
+      "verified": "hermes live re-run verified; merged afbd79b",
       "worktree": "E:/hermes-browser-kit-worktrees/T-209",
       "branch": "task/T-209-observability",
       "card": "E:/hermes-browser-kit-worktrees/_prompts/T-209.md",
@@ -183,7 +166,7 @@
       "title": "M2: bounded network interception (Fetch: pause/continue/fulfill/fail + release-all + max_paused auto-continue) + site/E2E extension",
       "agent": "devin",
       "model": "default (SWE-2)",
-      "status": "verifying",
+      "status": "done",
       "worktree": "E:/hermes-browser-kit-worktrees/T-210",
       "branch": "task/T-210-interception",
       "card": "E:/hermes-browser-kit-worktrees/_prompts/T-210.md",
@@ -206,7 +189,7 @@
       "title": "M2: session pin (tab-drift guard: pin_tab/pinned/ensure_pinned/unpin + bhkit-pin.json) + verify_pin + docs",
       "agent": "opencode",
       "model": "opencode/muse-spark-1.3-contributor-free",
-      "status": "verifying",
+      "status": "done",
       "worktree": "E:/hermes-browser-kit-worktrees/T-211",
       "branch": "task/T-211-session-pin",
       "card": "E:/hermes-browser-kit-worktrees/_prompts/T-211.md",
@@ -221,6 +204,63 @@
       ],
       "merged": "35fc530",
       "verified": "hermes live re-run: selftest 23/23 + VERIFY_PIN n=5; merged 35fc530"
+    },
+    {
+      "id": "T-212",
+      "title": "M3: task persistence across calls (observe.py pointer + lazy resume + supersede) + verify_observe extension",
+      "agent": "opencode",
+      "model": "opencode/muse-spark-1.3-contributor-free",
+      "status": "dispatched",
+      "worktree": "E:/hermes-browser-kit-worktrees/T-212",
+      "branch": "task/T-212-task-persistence",
+      "card": "E:/hermes-browser-kit-worktrees/_prompts/T-212.md",
+      "scope": [
+        "kit/bhkit/observe.py",
+        "tests/verify_observe.py",
+        "docs/OBSERVABILITY.md",
+        "agent_logs/T-212_result.json"
+      ],
+      "deps": []
+    },
+    {
+      "id": "T-213",
+      "title": "M3: click() clean-point scan for covered centers + selftest c22 + site #btn-part-cover + E2E b27 + docs",
+      "agent": "devin",
+      "model": "default (SWE-2)",
+      "status": "dispatched",
+      "worktree": "E:/hermes-browser-kit-worktrees/T-213",
+      "branch": "task/T-213-click-scan",
+      "card": "E:/hermes-browser-kit-worktrees/_prompts/T-213.md",
+      "scope": [
+        "kit/bhkit/core.py",
+        "kit/bhkit/selftest.py",
+        "tests/site/**",
+        "tests/verify_bhkit_site.py",
+        "tests/README.md",
+        "docs/KIT.md",
+        "agent_logs/T-213_result.json"
+      ],
+      "deps": []
+    },
+    {
+      "id": "T-214",
+      "title": "M3 integration (Hermes): merge T-212+T-213 -> regression 9/9 x2 -> release 0.5.0 -> deploy via installer -> browser_exec live acceptance -> skill browser-control update",
+      "agent": "hermes",
+      "status": "queued",
+      "deps": [
+        "T-212",
+        "T-213"
+      ]
+    }
+  ],
+  "backlog": [
+    {
+      "id": "T-206",
+      "title": "Playwright sidecar spike (connect_over_cdp, per-task attach) — optional",
+      "agent": "tbd",
+      "deps": [
+        "T-205"
+      ]
     }
   ]
 }
