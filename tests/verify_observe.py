@@ -235,12 +235,83 @@ def v5_artifact_missing():
         return _report(False, cid, "%s: %s" % (type(e).__name__, e)[:200])
 
 
+def v6_cross_process():
+    cid = "v6-cross-process"
+    import tempfile
+
+    try:
+        observe.task_end()  # clean slate in the real workspace
+        ws = tempfile.mkdtemp(prefix="bhkit-verify-v6-")
+        ptr_path = os.path.join(ws, "bhkit-task.json")
+
+        def _run(code):
+            env = dict(os.environ)
+            env["BH_AGENT_WORKSPACE"] = ws
+            return subprocess.run(
+                [sys.executable, "-c", code],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+        code_a = (
+            "import os, sys; "
+            "sys.path.insert(0, os.environ.get('BH_KIT_ROOT', 'kit')); "
+            "from bhkit import observe; "
+            "st = observe.task_start('t212-verify-v6'); "
+            "assert observe.task_note('cross-A') is True; "
+            "print('DIR=' + st['dir'], flush=True)"
+        )
+        pa = _run(code_a)
+        if pa.returncode != 0:
+            raise AssertionError("proc A exit=%s stderr=%s" % (pa.returncode, pa.stderr[-300:]))
+        tdir = None
+        for line in pa.stdout.splitlines():
+            if line.startswith("DIR="):
+                tdir = line[4:].strip()
+        if not tdir:
+            raise AssertionError("proc A did not print DIR (stdout=%r)" % (pa.stdout[-300:],))
+        code_b = (
+            "import os, sys; "
+            "sys.path.insert(0, os.environ.get('BH_KIT_ROOT', 'kit')); "
+            "from bhkit import observe; "
+            "ok = observe.task_note('cross-B'); "
+            "print('NOTE=%r' % (ok,), flush=True); "
+            "assert ok is True, ok; "
+            "m = observe.task_end(status='ok'); "
+            "print('STATUS=%s' % (m.get('status'),), flush=True); "
+            "assert m.get('status') == 'ok', m"
+        )
+        pb = _run(code_b)
+        if pb.returncode != 0 or "NOTE=True" not in pb.stdout or "STATUS=ok" not in pb.stdout:
+            raise AssertionError(
+                "proc B failed exit=%s stdout=%s stderr=%s"
+                % (pb.returncode, pb.stdout[-300:], pb.stderr[-300:])
+            )
+        with open(os.path.join(tdir, "manifest.json"), "r", encoding="utf-8") as f:
+            disk = json.load(f)
+        if disk.get("status") != "ok":
+            raise AssertionError("bad status: %r" % (disk,))
+        if not disk.get("ended"):
+            raise AssertionError("ended missing: %r" % (disk,))
+        if disk.get("notes") != ["cross-A", "cross-B"]:
+            raise AssertionError("bad notes: %r" % (disk.get("notes"),))
+        if os.path.exists(ptr_path):
+            raise AssertionError("pointer not removed after task_end")
+        return _report(True, cid)
+    except Exception as e:
+        observe.task_end()
+        return _report(False, cid, "%s: %s" % (type(e).__name__, e)[:200])
+
+
 def main():
     v1_manifest_lifecycle()
     v2_redact_unit()
     v3_noop()
     v4_inspector()
     v5_artifact_missing()
+    v6_cross_process()
     n = len(_RESULTS)
     ok = all(_RESULTS) and n >= 5
     print("VERIFY_OBSERVE OK (n=%d)" % n if ok else "VERIFY_OBSERVE FAILED (n=%d)" % n)

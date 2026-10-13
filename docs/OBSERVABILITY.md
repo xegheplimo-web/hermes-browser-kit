@@ -21,8 +21,63 @@ manifest = observe.task_end(status="ok")
   `{}` when no task; `BhkitError` only when a task IS active and `path` is missing.
 - `task_end(status="ok", meta=None)` → finalizes the manifest
   (`ended, duration_s, status, counts, artifacts, notes`, plus redacted `meta_end`),
-  clears the active task, returns the manifest dict; `{}` when no task.
-- The active task is **in-process only** — a process restart loses an unfinished task.
+  clears the active task, removes the pointer file, returns the manifest dict;
+  `{}` when no task (in-process or pointer-resumable).
+- Cross-call persistence (§2.10): the live task survives process restarts via
+  the pointer file (below) — `task_note` / `task_artifact` / `task_end` lazily
+  resume from it when no in-process task is live.
+
+## Pointer file, lazy resume, supersede
+
+- **Pointer file** `$BH_AGENT_WORKSPACE/bhkit-task.json`
+  (`{"schema":1,"task_id","dir","name","started","ts"}`, UTF-8, LF,
+  `json.dump(indent=2)`): written by `task_start`, removed by `task_end`
+  (missing pointer on remove is OK). Same pattern as the §2.8 session pin.
+- **Lazy resume:** `task_note` / `task_artifact` / `task_end` with no live
+  in-process task read the pointer → load `<dir>/manifest.json` → proceed
+  with `notes`/`artifacts` defaulting to `[]`. Missing/unreadable pointer,
+  missing dir/manifest → behave exactly as "no active task" (`False` / `{}`
+  / `{}`); resume never raises. A resumed task counts as active, so
+  `task_artifact` with a missing file still raises `BhkitError`.
+- **Supersede:** `task_start` first finalizes any previous task — in-process
+  active OR pointer-resumable — with `status="superseded"`
+  (`ended`/`duration_s`/`counts` computed, notes/artifacts kept, manifest
+  left valid JSON), then creates the new task + overwrites the pointer.
+  Supersede never raises (unreadable/corrupt pointer → just overwritten).
+- A **stale pointer** means a previous interpreter started a task and exited
+  without `task_end` (e.g. a crashed or fire-and-forget agent call). The next
+  `task_start` marks that task `superseded`; the next `task_note` /
+  `task_artifact` / `task_end` in a fresh process transparently continues it.
+- **Incremental writes:** `task_note` / `task_artifact` write the updated
+  `manifest.json` immediately, so `notes`/`artifacts` arrays exist on disk
+  before `task_end` (crash-safe; the o1 disk asserts hold mid-task).
+- **Single-writer assumption:** no locking — one agent owns the task at a
+  time (unchanged in spirit from §2.6). Concurrent writers can interleave
+  notes; the manifest stays valid JSON at all times.
+
+## Cross-process usage example (the o4 flow)
+
+```python
+# Process A (e.g. first browser_exec call): start + note, then exit (no end).
+import os, sys
+sys.path.insert(0, os.environ["BH_KIT_ROOT"])
+from bhkit import observe
+st = observe.task_start("my-task")
+observe.task_note("cross-A")
+print("DIR=" + st["dir"])  # pointer bhkit-task.json now points here
+```
+
+```python
+# Process B (a LATER call, fresh interpreter): resume via the pointer.
+import os, sys
+sys.path.insert(0, os.environ["BH_KIT_ROOT"])
+from bhkit import observe
+assert observe.task_note("cross-B") is True   # resumed, no task_start needed
+m = observe.task_end(status="ok")
+assert m["status"] == "ok"
+assert m["notes"] == ["cross-A", "cross-B"]   # order stable
+# $BH_AGENT_WORKSPACE/bhkit-task.json is now removed.
+```
 
 ## Where manifests live
 
@@ -83,7 +138,8 @@ structure. Exit code is always 0; `--help` works.
 
 ## Limitations
 
-- Active task state is in-process only; notes/artifacts are persisted at `task_end`.
+- Notes/artifacts persist incrementally, but `counts` still derive from the
+  trace segment at `task_end` time.
 - Counts are approximate under concurrency (shared trace file).
 - Redaction is heuristic: it masks anything matching the secret shapes above and
   can mask non-secrets that look like them (e.g. a 40+ char mixed-case token).
