@@ -164,3 +164,11 @@ document.getElementById("overlay-btn").addEventListener("click", function () {
   });
 })();
 
+// M3 (T-213, INTERFACES §3): #btn-part-cover sits under #part-cover-overlay,
+// a sibling covering only its central region — the center hit-test reaches
+// the overlay, edge/corner points reach the button. A real click on a clean
+// point -> EV|part-cover|ok.
+document.getElementById("btn-part-cover").addEventListener("click", function () {
+  log("part-cover");
+});
+

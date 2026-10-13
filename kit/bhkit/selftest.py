@@ -156,6 +156,17 @@ document.getElementById('dl').addEventListener('click',function(e){
 });
 </script></body></html>"""
 
+# M3 partially-covered page (§2.9): a SIBLING overlay covers only the
+# central region of #pc (x in [20%,80%], y in [25%,75%] of the button) — the
+# center hit-test reaches the overlay but edge/corner points reach the
+# button, so the clean-point scan must find a real click point.
+_PAGE_PART_COVER = """<!doctype html><html><body style="margin:0">
+<div style="position:relative;display:inline-block;margin:40px">
+  <button id="pc" onclick="window._pc=(window._pc||0)+1" style="width:140px;height:44px">partial</button>
+  <div style="position:absolute;left:20%;top:25%;width:60%;height:50%;background:rgba(0,0,0,.06);z-index:5"></div>
+</div>
+</body></html>"""
+
 
 def run_selftest():
     cases = {}
@@ -394,6 +405,22 @@ def run_selftest():
             body = f.read()
         assert "hello from bhkit blob" in body, body
 
+    def c22_partial_cover():
+        # Center covered, edges clean: the scan must find a real click point
+        # inside the button (via="mouse", scan.used=True, point inside box).
+        _go(_PAGE_PART_COVER)
+        res = click("#pc", verify="window._pc>=1")
+        assert res["ok"], res
+        assert res["via"] == "mouse", res
+        assert res.get("covered") is True, res
+        assert res["scan"]["used"] is True, res
+        assert res["scan"]["candidates"] >= 1, res
+        p = res["point"]
+        b = res["box"]
+        assert b["x"] <= p["x"] <= b["x"] + b["w"], res
+        assert b["y"] <= p["y"] <= b["y"] + b["h"], res
+        assert _h().js("window._pc||0") >= 1
+
     run("c1_wait_until_truthy", c1_wait_truthy)
     run("c2_wait_timeout", c2_wait_timeout)
     run("c3_wait_gone_stable", c3_gone_and_stable)
@@ -415,6 +442,7 @@ def run_selftest():
     run("c19_shadow_open", c19_shadow_open)
     run("c20_shadow_closed", c20_shadow_closed)
     run("c21_download_blob", c21_download_blob)
+    run("c22_partial_cover", c22_partial_cover)
 
     # M2 module cases (§2.6–§2.8 convention): each module may expose
     # selftest_cases() -> {name: callable}; callables run inside the harness and
