@@ -1,8 +1,21 @@
 r"""bhkit observe — task observability: manifests, notes, artifacts, redaction.
 
-M2 observability API (INTERFACES §2.6, FROZEN). Import-safe outside a harness:
+M2 observability API (INTERFACES §2.6, FROZEN) as amended by M3 task
+persistence (INTERFACES §2.10, FROZEN). Import-safe outside a harness:
 stdlib only at import time; this module never touches ``bhkit.runtime`` (the
-inspector runs fully offline). The active task is in-process only.
+inspector runs fully offline).
+
+Cross-call persistence (§2.10): the live task is tracked by a pointer file
+``<workspace>/bhkit-task.json`` (``{"schema":1,"task_id","dir","name",
+"started","ts"}`` — same pattern as the §2.8 session pin), written by
+``task_start`` and removed by ``task_end``. ``task_note`` /
+``task_artifact`` / ``task_end`` lazily resume from the pointer when no
+in-process task is live (fresh interpreter); unresumable state behaves
+exactly as "no active task". Notes/artifacts are written to
+``manifest.json`` incrementally on every call. ``task_start`` supersedes
+any previous task (in-process or pointer-resumable) with
+``status="superseded"`` before creating the new task. Single-writer
+assumption: no locking (unchanged in spirit from §2.6).
 
 Workspace: ``$BH_AGENT_WORKSPACE`` (normalized to a native path, D-008). When
 unset, an ``os.getcwd()``-based fallback ``<cwd>/.bh-workspace`` is used (noted
@@ -144,10 +157,148 @@ def _write_manifest(dir_path, manifest):
 
 
 # --------------------------------------------------------------------------
-# active task (in-process only)
+# active task + pointer persistence (INTERFACES §2.10)
 # --------------------------------------------------------------------------
 
 _ACTIVE = None  # dict(task_id, dir, manifest, notes, artifacts) while a task is live
+
+_POINTER_NAME = "bhkit-task.json"
+
+
+def _pointer_path():
+    return os.path.join(_workspace(), _POINTER_NAME)
+
+
+def _read_pointer():
+    """Read the pointer file; None on any problem (never raises)."""
+    try:
+        with open(_pointer_path(), "r", encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict):
+        return None
+    if not rec.get("task_id") or not rec.get("dir"):
+        return None
+    return rec
+
+
+def _write_pointer(tid, dir, name, started):
+    record = {
+        "schema": 1,
+        "task_id": tid,
+        "dir": dir,
+        "name": name,
+        "started": started,
+        "ts": time.time(),
+    }
+    path = _pointer_path()
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(record, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+
+def _remove_pointer():
+    try:
+        os.remove(_pointer_path())
+    except OSError:
+        pass
+
+
+def _resume_from_pointer():
+    """Rebuild _ACTIVE from the pointer + <dir>/manifest.json. Never raises."""
+    global _ACTIVE
+    if _ACTIVE is not None:
+        return True
+    try:
+        ptr = _read_pointer()
+        if ptr is None:
+            return False
+        d = ptr.get("dir")
+        if not isinstance(d, str) or not d:
+            return False
+        mpath = os.path.join(d, "manifest.json")
+        with open(mpath, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+        if not isinstance(manifest, dict):
+            return False
+        tid = manifest.get("task_id") or ptr.get("task_id")
+        if not tid:
+            return False
+        notes = manifest.get("notes", [])
+        if not isinstance(notes, list):
+            notes = []
+        artifacts = manifest.get("artifacts", [])
+        if not isinstance(artifacts, list):
+            artifacts = []
+        manifest["notes"] = notes
+        manifest["artifacts"] = artifacts
+        _ACTIVE = {
+            "task_id": tid,
+            "dir": d,
+            "manifest": manifest,
+            "notes": notes,
+            "artifacts": artifacts,
+        }
+        return True
+    except Exception:
+        return False
+
+
+def _sync_and_write():
+    """Sync notes/artifacts into the manifest dict and write it (incremental)."""
+    m = _ACTIVE["manifest"]
+    m["artifacts"] = _ACTIVE["artifacts"]
+    m["notes"] = _ACTIVE["notes"]
+    _write_manifest(_ACTIVE["dir"], m)
+
+
+def _finalize_active(status, meta=None):
+    """Finalize the current _ACTIVE exactly as §2.6; write; remove pointer."""
+    global _ACTIVE
+    ended = time.time()
+    m = _ACTIVE["manifest"]
+    m["ended"] = ended
+    m["duration_s"] = round(ended - m["started"], 4)
+    m["status"] = str(status)
+    m["counts"] = _count_actions(m["started"], ended)
+    m["artifacts"] = _ACTIVE["artifacts"]
+    m["notes"] = _ACTIVE["notes"]
+    if meta is not None:
+        m["meta_end"] = _redact_value(meta)
+    _write_manifest(_ACTIVE["dir"], m)
+    _ACTIVE = None
+    _remove_pointer()
+    return m
+
+
+def _supersede_any_previous():
+    """Finalize any previous task (in-process or pointer-resumable). Never raises."""
+    global _ACTIVE
+    try:
+        if _ACTIVE is not None:
+            _finalize_active(status="superseded")
+    except Exception:
+        try:
+            _ACTIVE = None
+        except Exception:
+            pass
+    try:
+        if _resume_from_pointer():
+            _finalize_active(status="superseded")
+    except Exception:
+        try:
+            _ACTIVE = None
+        except Exception:
+            pass
+    try:
+        _ACTIVE = None
+        _remove_pointer()
+    except Exception:
+        pass
 
 
 def task_start(name, dir=None, meta=None):
@@ -155,10 +306,13 @@ def task_start(name, dir=None, meta=None):
 
     Task dir: ``<workspace>/tasks/<yyyymmdd-hhmmss>-<slug>/`` (``dir=`` overrides).
     Returns ``{"task_id", "dir", "manifest"}``. Always works — no harness, no
-    env required. Any previously active task is replaced (its on-disk manifest
-    is left as-is).
+    env required. Any previous task (in-process active OR on-disk pointer)
+    is finalized first with ``status="superseded"`` (ended/duration_s/counts;
+    notes/artifacts kept); supersede never raises (unreadable/corrupt
+    pointer → just overwritten).
     """
     global _ACTIVE
+    _supersede_any_previous()
     started = time.time()
     if dir is None:
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
@@ -181,14 +335,21 @@ def task_start(name, dir=None, meta=None):
         "artifacts": [],
     }
     _write_manifest(dir, manifest)
+    _write_pointer(manifest["task_id"], dir, str(name), started)
     return {"task_id": manifest["task_id"], "dir": dir, "manifest": manifest}
 
 
 def task_note(text):
-    """Append a redacted note to the active task. False when no task is active."""
+    """Append a redacted note to the active task. False when no task is active.
+
+    Lazily resumes from the pointer when no in-process task is live;
+    the updated manifest is written immediately (incremental persistence).
+    """
     if _ACTIVE is None:
-        return False
+        if not _resume_from_pointer():
+            return False
     _ACTIVE["notes"].append(redact_text(str(text)))
+    _sync_and_write()
     return True
 
 
@@ -198,9 +359,12 @@ def task_artifact(path, kind=None, note=None):
     ``{}`` when no task is active. Raises ``BhkitError`` only when a task IS
     active and ``path`` does not exist. ``kind`` defaults to the file
     extension (``"file"`` when none); the free-text ``note`` is redacted.
+    A pointer-resumed task counts as active (missing file still raises).
+    The updated manifest is written immediately (incremental persistence).
     """
     if _ACTIVE is None:
-        return {}
+        if not _resume_from_pointer():
+            return {}
     if not os.path.isfile(path):
         raise BhkitError("task_artifact: file not found: %s" % (path,))
     path = os.path.abspath(_winpath(path))
@@ -219,32 +383,24 @@ def task_artifact(path, kind=None, note=None):
         "note": redact_text(note) if note is not None else None,
     }
     _ACTIVE["artifacts"].append(art)
+    _sync_and_write()
     return art
 
 
 def task_end(status="ok", meta=None):
     """Finalize the manifest and clear the active task.
 
-    Adds ``{ended, duration_s, status, counts, artifacts, notes}`` (plus
-    redacted ``meta_end`` when ``meta`` is given) and returns the manifest
-    dict. ``{}`` when no task is active.
+    Resumes from the pointer when no in-process task is live. Adds
+    ``{ended, duration_s, status, counts, artifacts, notes}`` (plus
+    redacted ``meta_end`` when ``meta`` is given), writes the manifest,
+    removes the pointer, and returns the manifest dict. ``{}`` when no
+    task is active anywhere.
     """
     global _ACTIVE
     if _ACTIVE is None:
-        return {}
-    ended = time.time()
-    m = _ACTIVE["manifest"]
-    m["ended"] = ended
-    m["duration_s"] = round(ended - m["started"], 4)
-    m["status"] = str(status)
-    m["counts"] = _count_actions(m["started"], ended)
-    m["artifacts"] = _ACTIVE["artifacts"]
-    m["notes"] = _ACTIVE["notes"]
-    if meta is not None:
-        m["meta_end"] = _redact_value(meta)
-    _write_manifest(_ACTIVE["dir"], m)
-    _ACTIVE = None
-    return m
+        if not _resume_from_pointer():
+            return {}
+    return _finalize_active(status=status, meta=meta)
 
 
 # --------------------------------------------------------------------------
@@ -323,6 +479,8 @@ def selftest_cases():
         "o1_lifecycle_manifest": o1_lifecycle_manifest,
         "o2_redact_rules": o2_redact_rules,
         "o3_noop": o3_noop,
+        "o4_cross_process": o4_cross_process,
+        "o5_supersede": o5_supersede,
     }
 
 
@@ -417,3 +575,157 @@ def o3_noop():
     assert st["task_id"] and st["dir"] and st["manifest"]["schema"] == 1, st
     m = task_end()
     assert m["status"] == "ok" and m["counts"]["actions_total"] >= 0, m
+
+
+def _o_subproc(code, workspace):
+    """Spawn a fresh interpreter with BH_AGENT_WORKSPACE=<workspace>."""
+    import subprocess
+    import sys
+
+    env = dict(os.environ)
+    env["BH_AGENT_WORKSPACE"] = workspace
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def o4_cross_process():
+    """Cross-process persistence: proc A start+note (no end) → proc B note+end."""
+    import sys
+    import tempfile
+
+    task_end()  # never inherit a stale active task
+    ws = tempfile.mkdtemp(prefix="bhkit-o4-")
+    ptr_path = os.path.join(ws, "bhkit-task.json")
+    try:
+        code_a = (
+            "import os, sys; "
+            "sys.path.insert(0, os.environ.get('BH_KIT_ROOT', 'kit')); "
+            "from bhkit import observe; "
+            "st = observe.task_start('o4'); "
+            "assert observe.task_note('cross-A') is True; "
+            "print('DIR=' + st['dir'], flush=True)"
+        )
+        pa = _o_subproc(code_a, ws)
+        if pa.returncode != 0:
+            print("o4 proc-A stdout tail:\n" + pa.stdout[-2000:])
+            print("o4 proc-A stderr tail:\n" + pa.stderr[-2000:])
+            raise AssertionError("proc A exit=%s" % pa.returncode)
+        tdir = None
+        for line in pa.stdout.splitlines():
+            if line.startswith("DIR="):
+                tdir = line[4:].strip()
+        assert tdir, "proc A did not print DIR (stdout=%r)" % pa.stdout[-500:]
+        # Incremental persistence: note already on disk before task_end.
+        with open(os.path.join(tdir, "manifest.json"), "r", encoding="utf-8") as f:
+            mid = json.load(f)
+        assert mid.get("notes") == ["cross-A"], mid.get("notes")
+        assert os.path.isfile(ptr_path), "pointer missing after proc A"
+        code_b = (
+            "import os, sys; "
+            "sys.path.insert(0, os.environ.get('BH_KIT_ROOT', 'kit')); "
+            "from bhkit import observe; "
+            "ok = observe.task_note('cross-B'); "
+            "print('NOTE=%r' % (ok,), flush=True); "
+            "assert ok is True, ok; "
+            "m = observe.task_end(status='ok'); "
+            "print('STATUS=%s' % (m.get('status'),), flush=True); "
+            "assert m.get('status') == 'ok', m"
+        )
+        pb = _o_subproc(code_b, ws)
+        if pb.returncode != 0 or "NOTE=True" not in pb.stdout or "STATUS=ok" not in pb.stdout:
+            print("o4 proc-B stdout tail:\n" + pb.stdout[-2000:])
+            print("o4 proc-B stderr tail:\n" + pb.stderr[-2000:])
+            raise AssertionError("proc B failed exit=%s" % pb.returncode)
+        with open(os.path.join(tdir, "manifest.json"), "r", encoding="utf-8") as f:
+            disk = json.load(f)
+        assert disk.get("status") == "ok", disk
+        assert disk.get("ended"), disk
+        assert disk.get("notes") == ["cross-A", "cross-B"], disk.get("notes")
+        assert not os.path.exists(ptr_path), "pointer not removed after task_end"
+    finally:
+        try:
+            task_end()  # never leave an active task behind
+        finally:
+            try:
+                if os.path.isfile(ptr_path):
+                    os.remove(ptr_path)
+            except OSError:
+                pass
+
+
+def o5_supersede():
+    """Supersede: (a) in-process start→start; (b) stale-pointer start→start."""
+    import sys
+    import tempfile
+
+    task_end()  # never inherit a stale active task
+    prev_ws = os.environ.get("BH_AGENT_WORKSPACE")
+    tmp_ws = None
+    try:
+        # (a) in-process supersede
+        st_a = task_start("o5-A")
+        dir_a = st_a["dir"]
+        assert task_note("note-A") is True
+        st_b = task_start("o5-B")
+        with open(os.path.join(dir_a, "manifest.json"), "r", encoding="utf-8") as f:
+            disk_a = json.load(f)
+        assert disk_a.get("status") == "superseded", disk_a
+        assert disk_a.get("ended"), disk_a
+        assert disk_a.get("notes") == ["note-A"], disk_a.get("notes")
+        assert task_note("note-B") is True
+        m_b = task_end(status="ok")
+        assert m_b.get("status") == "ok", m_b
+        # (b) stale-pointer (cross-process) supersede in an isolated workspace
+        tmp_ws = tempfile.mkdtemp(prefix="bhkit-o5-")
+        code_s = (
+            "import os, sys; "
+            "sys.path.insert(0, os.environ.get('BH_KIT_ROOT', 'kit')); "
+            "from bhkit import observe; "
+            "st = observe.task_start('o5-stale'); "
+            "assert observe.task_note('stale-note') is True; "
+            "print('DIR=' + st['dir'], flush=True)"
+        )
+        ps = _o_subproc(code_s, tmp_ws)
+        if ps.returncode != 0:
+            print("o5 stale-proc stdout tail:\n" + ps.stdout[-2000:])
+            print("o5 stale-proc stderr tail:\n" + ps.stderr[-2000:])
+            raise AssertionError("stale proc exit=%s" % ps.returncode)
+        stale_dir = None
+        for line in ps.stdout.splitlines():
+            if line.startswith("DIR="):
+                stale_dir = line[4:].strip()
+        assert stale_dir, "stale proc did not print DIR"
+        os.environ["BH_AGENT_WORKSPACE"] = tmp_ws
+        st_c = task_start("o5-C")
+        with open(os.path.join(stale_dir, "manifest.json"), "r", encoding="utf-8") as f:
+            disk_s = json.load(f)
+        assert disk_s.get("status") == "superseded", disk_s
+        assert disk_s.get("ended"), disk_s
+        assert disk_s.get("notes") == ["stale-note"], disk_s.get("notes")
+        assert task_note("note-C") is True
+        m_c = task_end(status="ok")
+        assert m_c.get("status") == "ok", m_c
+        assert st_c["dir"] != stale_dir
+    finally:
+        try:
+            task_end()  # clean whichever workspace is currently active
+        except Exception:
+            pass
+        if prev_ws is None:
+            os.environ.pop("BH_AGENT_WORKSPACE", None)
+        else:
+            os.environ["BH_AGENT_WORKSPACE"] = prev_ws
+        try:
+            task_end()  # clean the other workspace too
+        except Exception:
+            pass
+        try:
+            if tmp_ws and os.path.isfile(os.path.join(tmp_ws, "bhkit-task.json")):
+                os.remove(os.path.join(tmp_ws, "bhkit-task.json"))
+        except OSError:
+            pass
