@@ -35,3 +35,11 @@ Format:
 | 2026-10-13 | release 0.4.0 | Hermes | installer deploy · lib import check · live acceptance in browser_exec (real page) | lib v0.4.0 · 8 files · 38 exported names; acceptance: banner `bhkit ready 0.4.0`, task lifecycle on example.com (actions=4, artifact sha `443f463e...`), pin/ensure_pinned ok, redact ok, intercept enable/paused/disable ok; offline inspector prints the manifest row cleanly | **PASS** — skill `browser-control` v1.8.0 |
 
 Rows are added below as tasks close (verdict only after Hermes re-runs).
+
+## M3 wave (dispatched + closed 2026-10-13 morning)
+
+| Date | Task | Agent | What Hermes re-ran | Evidence (real output) | Verdict |
+|---|---|---|---|---|---|
+| 2026-10-13 | T-212 | opencode (muse-spark-1.3) | code review vs frozen §2.10 · live selftest re-run (incl o4/o5) · VERIFY_OBSERVE standalone ×2 · py_compile | `--- 31/31 cases passed ---` (`o4_cross_process PASS` · `o5_supersede PASS`; o1–o3 kept green) · `VERIFY_OBSERVE OK (n=6)` ×2 (incl. v6-cross-process) · `PY_COMPILE_OK_T212` · diff +467/−28 — pointer/resume/supersede/incremental exactly per §2.10, scope = 3 files | **PASS** — merged `1e48b79` (worktree `58a4b4e`) |
+| 2026-10-13 | T-213 | devin (SWE-2) | code review vs frozen §2.9 · live selftest re-run (incl c22) · site E2E re-run (agent ×2 + Hermes ×1; +2 in regression) · ports check | `--- 30/30 cases passed ---` (`c22_partial_cover PASS`; c14/c15 unchanged) · `BHKIT_SITE OK (n=27)` exit 0 with live `b27 click result: via='mouse', covered=True, point=(197.11,511.09) in box, scan={'used':True,'candidates':2}` · ports 8811/8812 freed (Hermes reaped leftover child `taskkill /PID 8824`) | **PASS** — merged `d0120da` (worktree `34a1b2d`) |
+| 2026-10-13 | M3 close | Hermes (integration) | regression.sh 9-step gate ×2 · release 0.5.0 · installer deploy · live acceptance in browser_exec (cross-call task + click scan) | `REGRESSION OK` 9/9 ×2 (selftest 32/32 · observe n=6 · pin n=5 · site 11 · E2E 27) · `release: bhkit 0.5.0` `0d08d9c` · `installed 8 file(s)` → lib 0.5.0 · acceptance: banner `bhkit ready 0.5.0`; call-1 start+note → call-2 (fresh interpreter) `note2: True` + `end status=ok, notes=[call-1…, call-2…]` + pointer removed + disk manifest ok · click scan `via='mouse', scan.used=True, point in box, attempts=1`, JS counter=1 | **PASS** |

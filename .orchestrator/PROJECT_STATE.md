@@ -14,6 +14,7 @@ then T-205 Hermes live acceptance (installer deploy + real-site run + skill `bro
 Exit criteria MET (2026-10-11): `bash scripts/regression.sh` 7/7 all-PASS + idempotent on main;
 bhkit deployed (installer) + real-site run + browser_exec auto-import — all live-verified.
 **M1 CLOSED.**
+**Current: M3 CLOSED (2026-10-13) — bhkit 0.5.0 live; M2/M1 closed (wave notes below).**
 
 **M1.5 wave (2026-10-12) — ops implementation (T-207)**: `kit/bhkit/ops.py` implemented + frozen in
 INTERFACES §2.5 — upload / download / wait_for_tab / frame_eval / shadow_query / shadow_click /
@@ -28,8 +29,7 @@ canvas_click / net_events / net_wait; bhkit 0.3.0; selftest 21/21 + E2E 21/21 + 
 - 2026-10-11 — workspace created, control plane seeded, INTERFACES frozen (§1–§4, freeze record).
 
 ## In progress
-- none — M1 COMPLETE (T-205, 2026-10-11) · T-208 complete (2026-10-12: deploy lib 0.3.0 +
-  global bootstrap seed + skill `browser-control` v1.6.0).
+- none — M3 COMPLETE (2026-10-13: deploy 0.5.0 + live acceptance PASS; wave note below).
 
 **M2 wave (2026-10-12 night) — COMPLETE:** freeze (INTERFACES §2.6–2.8, D-011) → T-210 ✓ (1e1c461,
 E2E n=26) · T-209 ✓ (afbd79b; Cline run 2 timed out at the wall with all 4 deliverables already on
@@ -42,15 +42,27 @@ E2E 26).** Deployed **bhkit 0.4.0** to `%LOCALAPPDATA%\hermes\lib` (+ agent_help
 live acceptance in browser_exec PASS (real-page lifecycle, pin, redact, intercept smoke, manifest +
 offline inspector). Skill `browser-control` → v1.8.0. Worktrees T-209/210/211 kept (evidence).
 
+**M3 wave (2026-10-13 morning) — COMPLETE:** freeze (INTERFACES §2.9 click clean-point scan +
+§2.10 task persistence + §3 `#btn-part-cover`, D-012) → two lanes in parallel from one freeze
+commit (`a3a55ba`): T-212 ✓ OpenCode (`58a4b4e` → merged `1e48b79`; observe pointer + lazy resume
++ supersede + incremental writes; o4/o5; verify n=6) · T-213 ✓ Devin (`34a1b2d` → merged
+`d0120da`; `_scan_clean_point` for covered centers + `point`/`scan` result keys; c22; site
+`#btn-part-cover` + E2E b27). Integration (Hermes): merges conflict-free (disjoint lanes),
+**regression 9/9 ×2** (selftest 32/32 · observe n=6 · pin n=5 · site 11 · E2E 27), **release
+0.5.0** `0d08d9c`, installer deploy (8 files) + **live acceptance in browser_exec PASS**:
+cross-call task lifecycle (call-1 start+note → fresh-interpreter call-2 note=True + end ok +
+pointer removed + disk manifest ok) and click scan (`via='mouse'`, `scan.used=True`, point in
+box, real-click JS counter=1). **M3 CLOSED.** Trigger evidence: the 2026-10-13 morning Square
+posting flow (task_end no-op across calls; overlay stole a covered-center click).
+
 ## Next up
-- M2 wave IN FLIGHT (2026-10-12 night): T-209 observability · T-210 interception · T-211 session
-  pin — surfaces frozen pre-wave (D-011); integration + live acceptance + deploy 0.4.0 after merges.
-- T-206 (optional, backlog): Playwright sidecar spike — revisit only if a real task needs
-  Playwright-only APIs (bhkit covers CDP flows).
+- none queued — M3 closed 2026-10-13. Open item: T-206 (optional backlog) — Playwright sidecar
+  spike, revisit only if a real task needs Playwright-only APIs (bhkit covers CDP flows).
 
 ## Blocked
 - none
 
 ## Key decisions (see DECISIONS.md)
 - D-002 split/lanes · D-003 pure-CDP, no playwright in bhkit · D-004 bhkit-run.sh convention ·
-  D-005 site ports 8811/8812 + trace path `$BH_AGENT_WORKSPACE/bhkit-actions.jsonl`.
+  D-005 site ports 8811/8812 + trace path `$BH_AGENT_WORKSPACE/bhkit-actions.jsonl` ·
+  D-012 M3 agent-loop resilience (§2.9 click scan, §2.10 task persistence).
