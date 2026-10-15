@@ -12,6 +12,10 @@ Baked-in findings (identical to verify_site.py, D-007/D-008):
 - The daemon's dedicated tab is created in the background; coordinate clicks are
   sent but the page does not receive them until the tab is activated. So:
   activate_tab(current_tab()) ONCE after goto, BEFORE any bhkit click.
+- D-011: in a shared window the activation itself can be stolen MID-RUN by a
+  concurrent session (foreign tab switch/open). A real-mouse click then
+  silently no-ops while JS reads keep working. Click steps therefore go
+  through _click_rt(): try -> activate_tab(current_tab()) -> retry ONCE.
 - Never mouseMoved/mouseWheel — bhkit itself only presses/releases, and this
   snippet scrolls via js("window.scrollTo(...)") (D-007).
 - app.js sets NO window.__rerendered flag: #btn-rerender just replaces #panel
@@ -73,6 +77,18 @@ def verify_log(event_id):
             ".indexOf('EV|%s|ok')>=0" % event_id)
 
 
+def _click_rt(fn):
+    """Coordinate-click step with one activation-retry (D-007/D-011: the
+    shared window's activation can be stolen mid-run, silently swallowing
+    real-mouse input while JS reads keep working)."""
+    try:
+        return fn()
+    except Exception:
+        activate_tab(current_tab())
+        time.sleep(0.3)
+        return fn()
+
+
 # --- cases ---------------------------------------------------------------------
 def c1_load():
     goto_url(SITE)
@@ -95,7 +111,8 @@ def c2_delayed():
 
 
 def c3_click_text():
-    res = bhkit.click_text("Save changes", verify=verify_log("btn-text"))
+    res = _click_rt(lambda: bhkit.click_text("Save changes",
+                                             verify=verify_log("btn-text")))
     if not res.get("ok"):
         raise AssertionError("click_text returned %r" % (res,))
     if res.get("via") != "mouse":
@@ -104,7 +121,8 @@ def c3_click_text():
 
 def c4_click_css():
     # app.js has no JS flag on rerender -> verify through #log (card-blessed).
-    res = bhkit.click("#btn-rerender", verify=verify_log("btn-rerender"))
+    res = _click_rt(lambda: bhkit.click("#btn-rerender",
+                                        verify=verify_log("btn-rerender")))
     if not res.get("ok"):
         raise AssertionError("click returned %r" % (res,))
     if res.get("via") != "mouse":
@@ -115,19 +133,22 @@ def c5_storm():
     base = log_count()
     if not isinstance(base, int):
         raise AssertionError("log_count() -> %r (not an int)" % (base,))
-    r1 = bhkit.click("#btn-rerender",
-                     verify="document.querySelectorAll('#log li').length>%d" % base)
+    r1 = _click_rt(lambda: bhkit.click(
+        "#btn-rerender",
+        verify="document.querySelectorAll('#log li').length>%d" % base))
     if not r1.get("ok"):
         raise AssertionError("storm click 1 returned %r" % (r1,))
-    r2 = bhkit.click("#btn-rerender",
-                     verify="document.querySelectorAll('#log li').length>%d" % (base + 1))
+    r2 = _click_rt(lambda: bhkit.click(
+        "#btn-rerender",
+        verify="document.querySelectorAll('#log li').length>%d" % (base + 1)))
     if not r2.get("ok"):
         raise AssertionError("storm click 2 returned %r" % (r2,))
 
 
 def c6_overlay():
     js("window.scrollTo(0,600)")  # JS scroll only — never mouseWheel (D-007)
-    res = bhkit.click("#overlay-btn", verify=verify_log("overlay-btn"))
+    res = _click_rt(lambda: bhkit.click("#overlay-btn",
+                                       verify=verify_log("overlay-btn")))
     if not res.get("ok"):
         raise AssertionError("overlay click returned %r" % (res,))
 
@@ -148,7 +169,7 @@ def c8_type_submit():
        "f.setAttribute('onsubmit','window.__submitted=1;return false');"
        "const i=document.createElement('input');i.name='q';i.id='t204-q';"
        "f.appendChild(i);document.body.appendChild(f);})()")
-    res = bhkit.type_into("#t204-q", "x", submit=True)
+    res = _click_rt(lambda: bhkit.type_into("#t204-q", "x", submit=True))
     if not res.get("ok"):
         raise AssertionError("type_into returned %r" % (res,))
     if not res.get("submitted"):
@@ -273,7 +294,7 @@ def b15_download_blob():
 def b16_popup():
     main = current_tab()
     before = [t["targetId"] for t in list_tabs(include_chrome=False)]
-    res = bhkit.click("#btn-popup")
+    res = _click_rt(lambda: bhkit.click("#btn-popup"))
     if not res.get("ok"):
         raise AssertionError("popup trigger click returned %r" % (res,))
     tab = bhkit.wait_for_tab("popup.html", exclude=before, timeout=8)
@@ -344,8 +365,8 @@ def b20_frame_eval():
 
 
 def b21_canvas_offset():
-    res = bhkit.canvas_click("#canvas-btn", 30, 30,
-                             verify=verify_log("canvas-btn"))
+    res = _click_rt(lambda: bhkit.canvas_click("#canvas-btn", 30, 30,
+                                               verify=verify_log("canvas-btn")))
     if not res.get("ok"):
         raise AssertionError("canvas_click returned %r" % (res,))
 
@@ -472,7 +493,7 @@ def b26_release_on_disable():
 
 # --- M3 (INTERFACES §2.9): clean-point scan on a partially covered target ---
 def b27_click_part_cover():
-    res = bhkit.click("#btn-part-cover")
+    res = _click_rt(lambda: bhkit.click("#btn-part-cover"))
     if not res.get("ok"):
         raise AssertionError("click returned %r" % (res,))
     if res.get("via") != "mouse":
