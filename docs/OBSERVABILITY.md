@@ -116,7 +116,7 @@ lower bound for your own actions, never an exact count.
 ## Offline inspector
 
 ```
-"$VP" scripts/inspect-trace.py <task-dir> [--json]          # manifest summary
+"$VP" scripts/inspect-trace.py <task-dir> [--json] [--metrics]   # manifest summary / benchmark metrics
 "$VP" scripts/inspect-trace.py <trace.jsonl> [--json] [--tail N] [--failures-only]
 ```
 
@@ -135,6 +135,23 @@ Trace mode prints a header (file, n lines, time span, action kinds) and one row
 per line: `time action OK|FAIL dur url-ish`. `--tail N` keeps the last N rows
 (default 50), `--failures-only` keeps FAIL rows, `--json` emits the whole
 structure. Exit code is always 0; `--help` works.
+
+### Benchmark metrics (`--metrics`, task-dir mode)
+
+`"$VP" scripts/inspect-trace.py <task-dir> --metrics` prints a schema-v1
+benchmark metrics structure for measurement rounds (browser-control skill §6):
+
+- Derived from the manifest: `duration_s`, `bhkit_action_count`,
+  `bhkit_failure_count` (counted from the bhkit trace at `task_end`).
+- Agent-provided via `task_end(meta=…)`: `screenshot_count`, `model_call_count`,
+  `recovery_count`, `unknown_count`, `success`, `verification`.
+- `null` means NOT instrumented — never report it as 0. `coverage` flags say
+  which sources were recorded: `bhkit_trace` (true in task-dir mode),
+  `harness_actions` (false — raw `js`/`cdp`/`click_at_xy` are never traced),
+  `model_telemetry` (true when `model_call_count` was supplied).
+
+Compare runs on the same workload (median/p95/success-rate); never claim an
+improvement without a valid baseline.
 
 ## Limitations
 

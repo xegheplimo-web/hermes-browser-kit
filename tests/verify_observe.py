@@ -211,6 +211,21 @@ def v4_inspector():
         )
         if p2.returncode != 0:
             raise AssertionError("human mode exit=%s stderr=%s" % (p2.returncode, p2.stderr[-200:]))
+        p3 = subprocess.run(
+            [sys.executable, script, tdir, "--metrics"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if p3.returncode != 0:
+            raise AssertionError("metrics mode exit=%s stderr=%s" % (p3.returncode, p3.stderr[-200:]))
+        met = json.loads(p3.stdout)
+        for key in ("schema_version", "coverage", "success", "duration_s"):
+            if key not in met:
+                raise AssertionError("metrics structure missing key %r: %r" % (key, sorted(met)))
+        if met["schema_version"] != 1:
+            raise AssertionError("unexpected metrics schema_version: %r" % (met["schema_version"],))
         return _report(True, cid)
     except Exception as e:
         return _report(False, cid, "%s: %s" % (type(e).__name__, e)[:200])
