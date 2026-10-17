@@ -1,8 +1,8 @@
 {
   "meta": {
     "project": "hermes-browser-kit",
-    "updated": "2026-10-13",
-    "milestone": "M3",
+    "updated": "2026-10-17",
+    "milestone": "M4",
     "worktrees_root": "E:/hermes-browser-kit-worktrees",
     "prompts_root": "E:/hermes-browser-kit-worktrees/_prompts",
     "status_legend": [
@@ -257,6 +257,85 @@
       "deps": [
         "T-212",
         "T-213"
+      ]
+    },
+    {
+      "id": "T-215",
+      "title": "M4-A: stateful fixture server + oracles + benchmark runner/report (24 tasks, 6 groups)",
+      "agent": "tbd",
+      "status": "queued",
+      "scope": [
+        "tests/site/**",
+        "benchmark/**",
+        "tests/README.md",
+        "agent_logs/T-215_result.json"
+      ],
+      "deps": []
+    },
+    {
+      "id": "T-216",
+      "title": "M4-B: lease.py + action_guard.py + focus mutex + concurrency stress harness",
+      "agent": "tbd",
+      "status": "queued",
+      "scope": [
+        "kit/bhkit/lease.py",
+        "kit/bhkit/action_guard.py",
+        "kit/bhkit/selftest.py",
+        "tests/**",
+        "agent_logs/T-216_result.json"
+      ],
+      "deps": [
+        "T-215"
+      ]
+    },
+    {
+      "id": "T-217",
+      "title": "M4-C: ActionSpec + safe_* verified actions + state_diff.py + trace schema v2",
+      "agent": "tbd",
+      "status": "queued",
+      "scope": [
+        "kit/bhkit/core.py",
+        "kit/bhkit/state_diff.py",
+        "kit/bhkit/observe.py",
+        "kit/bhkit/selftest.py",
+        "tests/verify_observe.py",
+        "agent_logs/T-217_result.json"
+      ],
+      "deps": [
+        "T-216"
+      ]
+    },
+    {
+      "id": "T-218",
+      "title": "M4-D: vision.py (observe/ground/act) + DPI coordinate calibration fixture",
+      "agent": "tbd",
+      "status": "queued",
+      "scope": [
+        "kit/bhkit/vision.py",
+        "kit/bhkit/selftest.py",
+        "tests/site/**",
+        "tests/verify_vision.py",
+        "docs/KIT.md",
+        "agent_logs/T-218_result.json"
+      ],
+      "deps": [
+        "T-217"
+      ]
+    },
+    {
+      "id": "T-219",
+      "title": "M4-E: release 0.6.0 — atomic deploy shim (current.json) + probe.py + manifest + canary/rollback + regression 9/9 x2",
+      "agent": "hermes",
+      "status": "queued",
+      "scope": [
+        "scripts/install-bhkit.ps1",
+        "bootstrap/**",
+        "kit/bhkit/probe.py",
+        "docs/KIT.md",
+        "skill: browser-control"
+      ],
+      "deps": [
+        "T-218"
       ]
     }
   ],

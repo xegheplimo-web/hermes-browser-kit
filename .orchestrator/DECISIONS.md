@@ -146,3 +146,26 @@ One entry per binding decision. Newest at the bottom. Frozen interfaces/names ch
 - Integration (Hermes, tracked as T-214): verify + merge T-212 → T-213 → regression 9/9 ×2 →
   release 0.5.0 → deploy via installer → browser_exec live acceptance (cross-call task
   lifecycle + click scan) → skill `browser-control` update.
+
+## D-013 (2026-10-17) — M4 plan: Reliable Browser Autonomy (GPT design round 3)
+
+- **Inputs:** verified M1→M3 state (bhkit 0.5.0, regression 9/9 ×2, deploy + live acceptance) put to
+  the GPT design channel; reply archived as `chatgpt_reply_m4.txt` (thread `6ad314fd…`).
+- **Decision:** do NOT adopt Agent Browser / Browser Use / Stagehand / Steel / Lightpanda. Build a
+  thin safety + verification layer over bhkit; 0.5.0 stays the production baseline, 0.6.0 ships M4
+  behind feature flags. No second planner, no Playwright sidecar (T-206 deferred), no Redis/MQ/
+  scheduler, no full replay, no vector memory. Multi-profile → M5; Lightpanda → benchmark-gated only.
+- **Scope order:** M4-A benchmark first (stateful fixture server, 24-task suite, oracles, baseline) →
+  M4-B concurrency safety (SQLite tab lease + monotonic epoch/fencing + action guard + focus mutex) →
+  M4-C verified actions + scoped state-diff (ActionSpec, PREPARE/EXECUTE/VERIFY, trace schema v2) →
+  M4-D vision fallback (annotated crops, revision checks, DPI calibration) → M4-E release 0.6.0
+  (atomic deploy shim, capability probe, release manifest).
+- **Adjustments to the GPT proposal:** suite 36×5×6 → 24×3×3 (right-size for one user, hard runtime
+  cap); external-tool comparison limited to an Agent Browser action-driver sanity set on 12
+  signature tasks; deployment keeps the existing auto-import (`lib/bhkit` remains the import path,
+  `current.json` pointer selects the release dir); new modules live in `kit/bhkit/`.
+- **Gates:** G4-0 baseline locked; G4-1 zero wrong-target writes in stress + 100% crash recovery;
+  G4-2 verified-action policy pass; G4-3 visual ≥90%; G4-4 deterministic ≥95%, p95 ≤ +15%, tokens
+  ≤ +10%, retries down; G4-5 existing 9-step regression ×2 + canary/rollback. Silent failures = 0.
+  Existing verification gates are kept, never replaced.
+- **Plan doc:** `docs/M4-PLAN.md`; queued tasks T-215…T-219.

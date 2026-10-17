@@ -56,8 +56,12 @@ box, real-click JS counter=1). **M3 CLOSED.** Trigger evidence: the 2026-10-13 m
 posting flow (task_end no-op across calls; overlay stole a covered-center click).
 
 ## Next up
-- none queued — M3 closed 2026-10-13. Open item: T-206 (optional backlog) — Playwright sidecar
-  spike, revisit only if a real task needs Playwright-only APIs (bhkit covers CDP flows).
+- **M4 — Reliable Browser Autonomy** (plan `docs/M4-PLAN.md`, D-013, 2026-10-17): M4-A benchmark
+  first (stateful fixture server + 24-task suite + oracles + 0.5.0 baseline) → M4-B lease and
+  action arbitration → M4-C verified actions → M4-D vision fallback → M4-E release 0.6.0.
+  Queued tasks T-215…T-219 (chain order).
+- Open item: T-206 (optional backlog) — Playwright sidecar spike, revisit only if a real task needs
+  Playwright-only APIs (bhkit covers CDP flows).
 
 ## Blocked
 - none

@@ -1,0 +1,1406 @@
+Chia sẻ
+Bạn đã nói:
+trình duyệt dành cho ai
+Đã xử lý trong 32s
+ChatGPT đã nói:
+
+Hiện nay có trình duyệt được thiết kế riêng cho AI Agent, giúp AI tự mở website, đọc nội dung, nhấp chuột, nhập liệu và thực hiện tác vụ.
+
+Có hai nhóm: trình duyệt dành cho AI tự điều khiển và trình duyệt tích hợp AI cho người dùng.
+
+Top trình duyệt và công cụ dành cho AI (2026)
+
+Tên
+
+	
+
+Chức năng nổi bật
+
+	
+
+Mã nguồn mở
+
+
+
+
+Lightpanda Browser
+
+	
+
+Browser engine xây dựng riêng cho AI, tối ưu tốc độ và RAM
+
+	
+
+Có
+
+
+
+
+Browser Use
+
+	
+
+AI Agent tự duyệt web, click, nhập liệu và hoàn thành tác vụ
+
+	
+
+Có
+
+
+
+
+Agent Browser
+
+	
+
+CLI điều khiển Chrome qua CDP, tối ưu cho AI coding agent
+
+	
+
+Có
+
+
+
+
+Steel Browser
+
+	
+
+Quản lý các phiên trình duyệt, API, profile, automation
+
+	
+
+Có
+
+
+
+
+Stagehand
+
+	
+
+Điều khiển trình duyệt bằng ngôn ngữ tự nhiên kết hợp code
+
+	
+
+Có
+
+
+
+
+Perplexity Comet
+
+	
+
+Trình duyệt tích hợp AI để hỗ trợ người dùng
+
+	
+
+Không
+
+GitHub
++5
+3 lựa chọn đáng chú ý nhất
+
+1. Lightpanda — Browser engine dành riêng cho AI
+
+Viết bằng Zig, không dựa trên Chromium. Hỗ trợ CDP, dùng ít tài nguyên, thích hợp chạy nhiều tác vụ headless. Tuy nhiên vẫn ở giai đoạn beta, độ tương thích website chưa bằng Chrome.
+
+GitHub Lightpanda · 
+GitHub
+
+2. Browser Use — AI tự thao tác website
+
+Hỗ trợ AI Agent điều hướng website, điền biểu mẫu, trích xuất dữ liệu và thực hiện chuỗi hành động. Có thể chạy local với LLM tùy chọn.
+
+GitHub Browser Use · 
+GitHub
+
+3. Agent Browser — Phù hợp tích hợp Hermes
+
+Công cụ CLI có thể kết nối trực tiếp Chrome đang chạy qua CDP, chụp snapshot, điều khiển tab và thao tác trang mà không cần thay trình duyệt.
+
+GitHub Agent Browser · 
+GitHub
+
+Đề xuất cho Hermes trên Windows 11
+
+Với Hermes hiện có Chrome CDP tại 127.0.0.1:9222, mình đề xuất giữ Chrome làm browser engine chính, không thay bằng một browser mới ngay.
+
+Agent Browser: lựa chọn thử nghiệm đầu tiên để bổ sung khả năng điều khiển.
+
+Browser Use: dùng làm đối chứng với các tác vụ AI tự động nhiều bước.
+
+Lightpanda: thử nghiệm riêng cho scraping/headless khối lượng lớn.
+
+Không cần cài cả ba vào luồng vận hành chính. Chỉ giữ thành phần nào chứng minh được cải thiện qua benchmark thực tế.
+
+Mình muốn phân biệt một điểm: bạn đang tìm trình duyệt để Hermes AI tự điều khiển hoàn toàn, hay trình duyệt như Chrome nhưng tích hợp AI thông minh hơn? Hai hướng này sẽ có lựa chọn số một khác nhau.
+
+Bạn đã nói:
+Mình theo hướng 1: **Hermes phải tự điều khiển hoàn toàn** (autonomy lane) — Chrome chỉ là engine, không cần "AI browser" thay thế. Trước khi chọn công cụ mới, đây là hiện trạng đã build + verify thật để bạn đánh giá đúng khoảng trống.
+
+**A. Đã có (verified, không phải đề xuất)**
+- Repo E:\hermes-browser-kit, control plane .orchestrator/ (INTERFACES frozen, DECISIONS D-001→D-012, VERIFICATION 9 gates, RUNS.jsonl 21 rows). M1→M3 đã đóng.
+- bhkit 0.5.0 — pure-CDP helper library (8 module, ~3.3k LOC), deploy tại %LOCALAPPDATA%\hermes\lib\bhkit, auto-import trong mọi workspace của agent (dùng được ngay trong browser_exec).
+- Năng lực đã verify: wait/resolve/click (có clean-point scan chống overlay)/type + trace JSONL; ops upload/download/popup/frame_eval/shadow (kể cả closed shadow qua CDP)/canvas_click/net_events/net_wait; observe (task_start/note/artifact/end xuyên nhiều call, redact secret, inspector offline + metrics schema); intercept (CDP Fetch, bounded); session pin (phát hiện tab drift).
+- Test harness: site đối kháng local (2 origin 8811/8812) + regression 9 bước chạy ×2 liên tiếp: selftest 32/32 · verify_site 11/11 · E2E 27/27 · observe n=6 · pin n=5. Release 0.5.0 đã deploy + live acceptance PASS.
+- Quan sát/đo: chrome-devtools-mcp v1.11 (32 tool) attach cùng Chrome debug :9222 — a11y snapshot, perf trace, Lighthouse, network/console.
+- Desktop ngoài Chrome: UIA + vision fallback (đã dùng thật, có DPI-awareness).
+- Chrome: profile debug riêng + CDP :9222 (Chrome ≥136 bỏ qua remote-debugging trên default profile), giữ login, launcher idempotent.
+
+**B. Khoảng trống thật (tự đánh giá, chưa tô hồng)**
+1. **Chưa có benchmark baseline**: chưa có task-suite chuẩn + số đo (success rate, wall time, retries, token) trước/sau. Mọi so sánh với Browser Use/Stagehand/Agent Browser hiện chỉ định tính. Đây là gap lớn nhất vì nó là điều kiện để quyết định adopt.
+2. **Vision loop chưa là primitive**: trang canvas/anti-CDP/visual state vẫn ghép screenshot→vision→act thủ công, không có trong API.
+3. **Concurrency nhiều agent/session trên 1 Chrome**: hiện là protocol bằng văn bản (pin, activate trước click, một writer/tab). Chưa có lease/lock cơ học → đã có sự cố thật (click rơi im lặng khi active-tab bị phiên khác cướp).
+4. **Multi-profile/multi-account** (cô lập session theo task/account) chưa có.
+5. **Extraction/crawl khối lượng lớn** vẫn qua Chrome → tốn RAM/thời gian, chưa có engine nhẹ.
+6. MCP lane chỉ nạp ở session mới (/reload-mcp) — vướng vận hành nhỏ.
+7. M4 chưa định nghĩa (M3 đóng 13/10; backlog duy nhất T-206 Playwright sidecar — hiện không cần vì bhkit phủ CDP API).
+
+**C. Bạn đề xuất Agent Browser / Browser Use / Lightpanda.** Đối chiếu nhanh: Agent Browser = CLI CDP (trùng lane bhkit đã có); Browser Use = agent loop (trùng browser_exec + semantic snapshot, nhưng action-model đáng học); Lightpanda = engine headless beta, chỉ đáng cho bulk extraction; Stagehand = NL action (LLM đã làm được với snapshot); Steel = hạ tầng session (không cần cho single-user).
+
+**D. 5 câu cần bạn định hướng (ROI, không lý thuyết):**
+1. M4 tối thiểu nên gồm gì để từ "thư viện điều khiển" thành "browser agent đáng tin" cho 1 power user + nhiều agent chạy song song? Xếp hạng theo ROI.
+2. Bộ benchmark nên gồm task gì, metric và ngưỡng nào để chứng minh cải thiện (và công bằng khi so với Browser Use/Stagehand/Agent Browser)?
+3. Primitive nào còn thiếu so với ecosystem 2026 mà thực sự đáng thêm (vision grounding, action model, state-diff, replay/record)? Cái nào KHÔNG nên thêm để tránh over-engineer?
+4. Có nên adopt Lightpanda cho bulk extraction ngay hay để sau? Tiêu chí quyết định + cách đo.
+5. Cách đóng gói/version hoá + gate để không vỡ khi Chrome/Hermes nâng cấp (hiện: frozen interfaces + regression 9 bước ×2 + installer deploy)? Thiếu gì?
+
+Ràng buộc: single user, Windows 11, ít dependency, không thay Chrome, ưu tiên tốc độ + độ tin cậy hơn enterprise hardening.
+…
+Xem thêm
+Đã xử lý trong 5m 45s
+ChatGPT đã nói:
+Hermes Browser Autonomy — Thiết kế M4
+
+Đánh giá kỹ thuật và quyết định kiến trúc, 17/10/2026
+
+Kết luận điều hành
+
+Với trạng thái bhkit 0.5.0 đã verify, mình đề xuất không tích hợp Agent Browser, Browser Use, Stagehand hoặc Lightpanda vào runtime chính của Hermes ở M4.
+
+Hermes đã có phần khó nhất của browser automation: CDP trực tiếp, xử lý iframe/shadow DOM, upload/download, network interception, session pin, trace và regression test. Vấn đề không còn nằm ở thiếu công cụ click hay điều khiển DOM.
+
+Khoảng trống thực sự là:
+
+Execution safety: ngăn nhiều agent thao tác sai tab hoặc giẫm lên nhau.
+
+Verifiable actions: xác nhận hành động thực sự đạt kết quả, không chỉ gửi lệnh CDP thành công.
+
+Visual autonomy: xử lý trang không đủ thông tin từ DOM mà không cần ghép thủ công từng bước.
+
+Benchmark: chứng minh được sự cải thiện bằng kết quả đo có thể tái lập.
+
+Runtime compatibility: giữ hệ thống ổn định sau mỗi lần nâng cấp.
+
+Mình đề xuất đặt tên:
+
+M4 — Reliable Browser Autonomy
+
+Phạm vi: Một người dùng, một Chrome chính, nhiều Hermes agent, không thay engine, không thêm planner thứ hai.
+
+1. M4 cần triển khai gì? Xếp hạng theo ROI
+
+Ưu tiên
+
+	
+
+Hạng mục
+
+	
+
+ROI
+
+	
+
+Quyết định
+
+
+
+
+P0
+
+	
+
+Benchmark baseline v1
+
+	
+
+Rất cao
+
+	
+
+Bắt buộc trước khi tối ưu
+
+
+
+
+P0
+
+	
+
+Multi-agent lease + action arbitration
+
+	
+
+Rất cao
+
+	
+
+Triển khai đầu tiên
+
+
+
+
+P0
+
+	
+
+Verified Action Contract
+
+	
+
+Rất cao
+
+	
+
+Triển khai cùng lease
+
+
+
+
+P1
+
+	
+
+Vision grounding + visual fallback
+
+	
+
+Cao
+
+	
+
+Đưa vào M4
+
+
+
+
+P1
+
+	
+
+State-diff + stale-state detection
+
+	
+
+Cao
+
+	
+
+Bản tối thiểu
+
+
+
+
+P1
+
+	
+
+Versioned deploy + rollback
+
+	
+
+Cao
+
+	
+
+Gate bắt buộc
+
+
+
+
+P2
+
+	
+
+Multi-profile / multi-account
+
+	
+
+Trung bình
+
+	
+
+Để M5
+
+
+
+
+P2
+
+	
+
+Bulk extraction engine
+
+	
+
+Có điều kiện
+
+	
+
+Benchmark trước
+
+
+
+
+P3
+
+	
+
+Full replay engine / distributed scheduler
+
+	
+
+Thấp
+
+	
+
+Không triển khai
+
+Đây là thứ tự theo lợi ích trên công sức dự kiến, chưa phải kết quả benchmark.
+
+Kiến trúc đích
+
+Hermes Lead Orchestrator
+
+Một planner duy nhất · Điều phối nhiều agent
+
+Agent A
+
+Agent B
+
+Agent C
+
+M4 — Safety & Verification Layer
+
+Tab / Focus Lease
+
+Action Guard
+
+State Verification
+
+Vision Fallback
+
+bhkit 0.5.0 → 0.6.0
+
+Pure CDP · Observe · Intercept · Existing helpers
+
+Chrome Debug Profile — :9222
+
+Giữ đăng nhập · Windows 11 · Visible browser
+
+Điểm quan trọng: M4 là một lớp bảo đảm thực thi mỏng đặt trên bhkit hiện có, không phải framework automation mới.
+
+2. Cơ chế multi-agent: sửa lỗi click rơi im lặng
+
+Đây là hạng mục có ROI cao nhất về độ tin cậy vì đã có lỗi thực tế.
+
+2.1. Chọn mô hình Two-Level Lease
+
+Không cần Redis, Celery, message broker hay một service điều phối mới.
+
+Sử dụng hai cơ chế riêng:
+
+Cơ chế
+
+	
+
+Phạm vi
+
+	
+
+Công nghệ
+
+
+
+
+Tab ownership lease
+
+	
+
+Một agent được quyền ghi vào một tab
+
+	
+
+SQLite, Python stdlib
+
+
+
+
+Focus/action mutex
+
+	
+
+Bảo vệ thao tác chuyển tab, nhập liệu phụ thuộc focus hoặc UIA
+
+	
+
+Windows named mutex hoặc file lock
+
+Tab lease lưu tối thiểu target_id, owner_run_id, lease_epoch, expires_at, browser_instance_id. Mỗi lần ghi, kiểm tra và gia hạn lease qua giao dịch SQLite nguyên tử.
+
+Focus mutex chỉ giữ trong khoảng thao tác cần độc quyền; tuyệt đối không giữ khi Hermes đang chờ LLM suy luận.
+
+Ví dụ:
+
+Agent A
+
+Sở hữu Tab 1
+
+Được ghi
+
+Agent B
+
+Sở hữu Tab 2
+
+Được ghi
+
+Focus Mutex
+
+Tuần tự hóa các thao tác phụ thuộc tab/window đang foreground
+
+Chrome Window
+
+CDP hỗ trợ gắn từng target bằng Target.attachToTarget(flatten=true) và gửi lệnh theo sessionId. Do đó, các thao tác đọc trên tab riêng không cần liên tục chuyển active tab. 
+GitHub
++1
+
+Các quy tắc mình đề xuất:
+
+Read-only: có thể chạy song song trên nhiều tab.
+
+CDP write: kiểm tra quyền sở hữu target và trạng thái trang trước khi thao tác.
+
+Focus/UIA write: cần thêm mutex toàn window/desktop tương ứng.
+
+Cùng tab: chỉ một writer; các agent còn lại đọc hoặc xếp hàng.
+
+Không bao giờ retry click mù sau khi không nhận được kết quả rõ ràng.
+
+Cần phân biệt hai loại khóa: lease dài hơn để giữ quyền sở hữu tab qua nhiều lần gọi browser_exec, và mutex rất ngắn để bảo vệ thao tác. Khi lease hết hạn, agent phải lấy lại quyền và xác thực lại trạng thái.
+
+Lease hết hạn không tự bảo đảm loại trừ writer cũ. Cần lease_epoch tăng đơn điệu (fencing token) và kiểm tra epoch tại điểm thực hiện hành động.
+
+2.2. Điểm bắt buộc: không được có đường ghi bỏ qua guard
+
+Đây là điều kiện để thiết kế thực sự có tác dụng.
+
+Hiện tại js(), cdp() raw, chrome-devtools-mcp, UIA hoặc các helper khác đều có khả năng sửa trạng thái trình duyệt. Nếu agent gọi trực tiếp mà bỏ qua lease thì cơ chế khóa không bảo vệ được.
+
+Phương án phù hợp:
+
+Giữ raw API cho tương thích và chẩn đoán, nhưng phân luồng quyền read / write.
+
+Mọi thao tác ghi trong autonomy lane phải đi qua action guard.
+
+chrome-devtools-mcp ưu tiên chỉ làm quan sát khi benchmark multi-agent; nếu được phép ghi thì phải dùng cùng cơ chế arbitration.
+
+Bypass bằng công cụ trực tiếp hoặc thao tác thủ công của người dùng phải được xem là nguồn thay đổi ngoài hệ thống, phát hiện và dừng/reobserve, không giả định kiểm soát được hoàn toàn.
+
+Không cần daemon mới nếu SQLite + mutex đã đủ. Nhưng đây là một protocol bắt buộc thực thi trong code, không phải chỉ ghi trong SKILL.md.
+
+2.3. Verified Action Contract
+
+Một lệnh click() trả về thành công mới chứng minh CDP đã xử lý yêu cầu, chưa chứng minh website thực hiện đúng ý định.
+
+Mình đề xuất bổ sung action lifecycle:
+
+PREPARE
+
+Resolve target, state, lease
+
+EXECUTE
+
+Perform bounded action
+
+VERIFY
+
+Check postcondition
+
+VERIFIED
+
+FAILED / AMBIGUOUS
+
+Một API bổ sung có thể trông như sau (giao diện đề xuất, chưa tồn tại):
+
+Python
+Chạy
+result = bhkit.safe_click(
+    target="button[data-testid='save']",
+    expect={
+        "kind": "visible",
+        "selector": "[data-testid='saved']",
+    },
+    timeout_ms=8000,
+)
+
+Đối với thao tác có side effect, phải có postcondition thích hợp: URL thay đổi, bản ghi xuất hiện, trạng thái server xác nhận, file thực sự được tải về, v.v.
+
+Lỗi phải được phân loại tường minh:
+
+Văn bản thuần túy
+LEASE_CONFLICT
+TARGET_DRIFT
+STALE_OBSERVATION
+FOCUS_LOST
+ACTION_TIMEOUT
+POSTCONDITION_FAILED
+AMBIGUOUS_OUTCOME
+
+Không được biến tất cả thành click failed rồi retry cùng tọa độ.
+
+Với thao tác có thể gây thay đổi không đảo ngược (gửi email, thanh toán, đặt hàng, xóa dữ liệu), khi outcome chưa rõ phải kiểm tra kết quả từ nguồn độc lập trước khi thử lại. Quyền tự động hóa thao tác rủi ro phải nằm trong policy do người dùng định trước.
+
+3. Bộ benchmark để quyết định bằng số liệu
+
+Mình đề xuất Hermes Browser Benchmark v1 — 36 tasks, 6 nhóm.
+
+Bộ này phải được thêm vào site đối kháng hiện có, không cần dựng BrowserGym thành một runtime production. Có thể học cấu trúc task và evaluation từ BrowserGym, vốn hỗ trợ MiniWoB, WebArena, VisualWebArena và nhiều benchmark browser agent khác. 
+GitHub
+
+3.1. Task suite
+
+Nhóm
+
+	
+
+6 tình huống tiêu biểu mỗi nhóm
+
+
+
+
+DOM & form
+
+	
+
+Search, autocomplete, filter, sort, edit form, multi-step navigation
+
+
+
+
+Dynamic & race
+
+	
+
+Delayed render, stale locator, SPA navigation, overlay, redirect, network timeout
+
+
+
+
+Iframe & Shadow
+
+	
+
+Same-origin, cross-origin, nested frame, open/closed shadow, portal, mixed locator
+
+
+
+
+Browser operations
+
+	
+
+Upload, download, popup, dialog, multi-tab, request interception
+
+
+
+
+Visual
+
+	
+
+Canvas button, canvas drag, zoom/scroll, DPI 160%, visual-only state, UIA fallback
+
+
+
+
+Concurrency & recovery
+
+	
+
+Hai writer cùng tab, tab thief, focus race, process crash, expired lease, CDP reconnect
+
+Các task phải được đánh giá bằng oracle độc lập. Ví dụ, bài kiểm tra lưu biểu mẫu phải xác minh dữ liệu trên fixture server, không chỉ tin vào lời agent rằng đã lưu thành công.
+
+Chạy mỗi task ở trạng thái sạch, với dữ liệu seed cố định và hành vi đối kháng được kiểm soát.
+
+3.2. Metric và ngưỡng nghiệm thu đề xuất
+
+Các ngưỡng dưới đây là tiêu chuẩn kỹ thuật đề xuất cho M4, không phải kết quả Hermes đã đạt.
+
+Metric
+
+	
+
+Cách đo
+
+	
+
+Gate M4
+
+
+
+
+E2E task success
+
+	
+
+Oracle xác nhận mục tiêu cuối
+
+	
+
+≥95% nhóm deterministic; ≥90% nhóm dynamic/visual
+
+
+
+
+Wrong-target writes
+
+	
+
+Ghi sai tab/account/target
+
+	
+
+0 lần quan sát được trong stress suite
+
+
+
+
+Silent failure
+
+	
+
+Báo success nhưng oracle fail
+
+	
+
+0
+
+
+
+
+Crash recovery
+
+	
+
+Lease và mutex được phục hồi, không ghi chồng
+
+	
+
+100% kịch bản kiểm thử
+
+
+
+
+p95 wall time
+
+	
+
+Thời gian hoàn thành tác vụ
+
+	
+
+Không tăng trên 15% ở nhóm DOM ổn định
+
+
+
+
+Retries/task
+
+	
+
+Số retry tự động
+
+	
+
+Giảm so với baseline ở nhóm gặp lỗi
+
+
+
+
+Token/task
+
+	
+
+Tổng input/output tokens
+
+	
+
+Không tăng quá 10% ở nhóm ổn định
+
+
+
+
+Trace completeness
+
+	
+
+Có đủ dữ liệu kiểm toán hành động
+
+	
+
+100% action ghi
+
+
+
+
+Existing regression
+
+	
+
+Bộ test 0.5.0
+
+	
+
+Không được có regression
+
+Với cải thiện độ tin cậy, mình dùng thêm mục tiêu giảm ít nhất 25% số task thất bại trên nhóm lỗi mà M4 xử lý. Nếu baseline đã trên 95%, ưu tiên không regression thay vì ép một mức cải thiện tuyệt đối bất khả thi.
+
+3.3. Quy trình đo công bằng
+
+Chạy ít nhất 5 lượt trên mỗi task: 36 × 5 = 180 lượt cho một cấu hình. Thay đổi thứ tự chạy giữa các cấu hình để giảm ảnh hưởng của cache, warming và biến động máy. Với bài concurrency, thêm stress suite riêng với ít nhất 1.000 thao tác tranh chấp.
+
+Đối chiếu:
+
+Cấu hình
+
+	
+
+Mục tiêu so sánh
+
+
+
+
+bhkit 0.5.0
+
+	
+
+Baseline thực tế
+
+
+
+
+bhkit 0.6.0, feature flag off
+
+	
+
+Phát hiện regression do đóng gói
+
+
+
+
+bhkit 0.6.0, feature flag on
+
+	
+
+Đo hiệu quả M4
+
+
+
+
+Agent Browser + Hermes planner
+
+	
+
+So sánh action-driver
+
+
+
+
+Browser Use agent
+
+	
+
+So sánh autonomy loop
+
+
+
+
+Stagehand
+
+	
+
+So sánh natural-language action/extraction
+
+Đối với Agent Browser, phải giữ nguyên Hermes planner và chỉ thay action-driver. Đối với Browser Use và Stagehand, chạy phép đo agent end-to-end riêng, vì hai công cụ có mô hình orchestration khác nhau.
+
+Không gộp điểm của hai phép so sánh này để tuyên bố công cụ nào mạnh hơn toàn diện.
+
+Giữ cố định model, cấu hình suy luận, token budget, dữ liệu, tình trạng đăng nhập, viewport, Chrome build (nếu hỗ trợ) và điều kiện network. Công cụ nào không hỗ trợ cấu hình tương đương phải ghi rõ khác biệt.
+
+Nếu một phiên bản cần cloud service hoặc không attach được Chrome hiện có, chấm riêng chi phí môi trường thay vì giả định điều kiện công bằng.
+
+3.4. Metric nào thực sự dùng để quyết định?
+
+Ba số nên đặt ở đầu báo cáo:
+
+Số 1
+
+Success
+
+Task hoàn thành đúng
+
+Số 2
+
+Latency
+
+p50 / p95 thời gian
+
+Số 3
+
+Cost
+
+Tokens và retries
+
+Phải báo cáo success theo từng task, kèm chênh lệch paired baseline-vs-M4 và khoảng tin cậy bootstrap theo task. Năm lần lặp của cùng một task không tương đương năm task độc lập.
+
+Với concurrency, 0 lỗi trên 1.000 thao tác là một gate vận hành hữu ích, nhưng không chứng minh xác suất lỗi bằng 0.
+
+4. Những primitive còn thiếu thực sự đáng triển khai
+
+Mình chọn 4 primitive có giá trị và loại bỏ phần còn lại.
+
+4.1. Vision grounding — NÊN
+
+Không thêm model computer-use thứ hai hoặc planner thị giác riêng.
+
+Tận dụng model có vision đang phục vụ Hermes để thực hiện vòng lặp:
+
+Observe
+
+Ground
+
+Act
+
+Verify
+
+Recover
+
+Một vòng bounded-action, sử dụng cùng Hermes planner và bhkit hiện có.
+
+API đề xuất:
+
+Python
+Chạy
+bhkit.visual_observe(target_id)
+bhkit.visual_ground(instruction, screenshot)
+bhkit.visual_act(action, expect=...)
+
+Triển khai theo nguyên tắc:
+
+DOM/a11y-first, chỉ chuyển sang vision khi không resolve được hoặc kiểm chứng thất bại.
+
+Ưu tiên crop theo vùng liên quan, không gửi toàn bộ màn hình liên tục.
+
+Chuẩn hóa tọa độ ảnh, viewport, scroll, zoom, device pixel ratio và DPI Windows.
+
+Trước click phải kiểm tra lại revision của screenshot và target.
+
+Sau click phải xác nhận trạng thái trang thay đổi đúng dự kiến.
+
+Grounding không chắc chắn thì reobserve hoặc trả về AMBIGUOUS, không đoán tọa độ.
+
+Nên học từ Agent Browser tính năng screenshot annotation và --if-changed, không cần tích hợp cả CLI. 
+GitHub
++1
+
+4.2. Unified Action Model — NÊN, nhưng rất nhỏ
+
+Không thay click/type/upload hiện tại. Chỉ bổ sung một hợp đồng action có cấu trúc:
+
+Python
+Chạy
+ActionSpec(
+    target_id=...,
+    kind="click",
+    locator=...,
+    observation_revision=...,
+    expected_state=...,
+    timeout_ms=...,
+    idempotent=False,
+)
+
+Mục tiêu là mọi hành động đều có đủ dữ liệu để kiểm tra, trace và kiểm soát retry.
+
+Điểm đáng học từ Stagehand là tách việc quan sát mục tiêu khỏi thực thi hành động. Những action đã xác định rõ có thể chạy deterministic mà không cần hỏi LLM lại mỗi lần. 
+GitHub
+
+4.3. Scoped State-Diff — NÊN
+
+Không cần xây lại DOM snapshot engine.
+
+Chỉ cần so sánh các bằng chứng liên quan đến hành động:
+
+URL, document navigation epoch và target identity.
+
+Locator fingerprint, text/value/visibility của phần tử liên quan.
+
+A11y subtree được chọn.
+
+Screenshot vùng quan tâm.
+
+Network completion hoặc application-specific postcondition.
+
+Kết quả:
+
+Văn bản thuần túy
+UNCHANGED
+TARGET_CHANGED
+NAVIGATION
+VISUAL_CHANGED
+STALE
+UNKNOWN
+
+Tác dụng chính là giảm thao tác mù và giảm token vì agent chỉ cần xem thông tin thay đổi.
+
+Không dùng một MutationObserver trên toàn trang để lưu tất cả thay đổi DOM. Những trang động có thể làm khối lượng sự kiện tăng mạnh mà không cải thiện độ tin cậy.
+
+4.4. Recording và Replay — chỉ bổ sung tối thiểu
+
+Hermes đã có observe và trace JSONL, vì vậy không nên xây hệ thống recording mới.
+
+Chỉ cần thêm vào trace hiện có: action_spec, observation revision, lease epoch, precondition, postcondition, outcome và thời gian.
+
+Replay chỉ nên hỗ trợ chạy lại task fixture deterministic trong môi trường test, có precondition và kiểm soát side effect.
+
+Full browser-session replay với network mocking, video, script reproduction và state restoration là ngoài phạm vi M4.
+
+Những thứ mình chủ động loại bỏ
+
+Thành phần
+
+	
+
+Quyết định
+
+
+
+
+Planner thứ hai
+
+	
+
+Không
+
+
+
+
+Playwright sidecar T-206
+
+	
+
+Tiếp tục hoãn
+
+
+
+
+Browser Use runtime
+
+	
+
+Không adopt
+
+
+
+
+Stagehand runtime
+
+	
+
+Không adopt
+
+
+
+
+Steel/session infrastructure
+
+	
+
+Không
+
+
+
+
+Redis/message queue
+
+	
+
+Không
+
+
+
+
+Distributed scheduler
+
+	
+
+Không
+
+
+
+
+Full browser recording/replay
+
+	
+
+Không
+
+
+
+
+Vector database cho browser memory
+
+	
+
+Không
+
+M4 cần bảo vệ khả năng thực thi, không cần tăng số lượng framework.
+
+5. Lightpanda — có nên dùng ngay cho bulk extraction?
+
+Quyết định: chưa adopt vào Hermes. Cho phép benchmark cách ly.
+
+Mình đã kiểm tra README chính của Lightpanda. Dự án hiện có CDP, DOM/Markdown dump, JavaScript, fetch/XHR, input và cả agent/MCP. Tuy nhiên nó vẫn là engine khác Chrome với độ tương thích cần đánh giá riêng. Trên Windows chưa có binary native; hướng được tài liệu chính thức nêu là WSL2 hoặc Docker. 
+GitHub
+
+Lightpanda công bố tốc độ khoảng 9 lần và RAM thấp hơn khoảng 16 lần trong benchmark của dự án. Đó là kết quả trên workload của họ, không thể suy ra tốc độ tương tự với website Việt Nam mà Hermes thu thập. 
+GitHub
+
+Thứ tự engine mình chọn
+
+Loại công việc
+
+	
+
+Engine ưu tiên
+
+
+
+
+HTML tĩnh / API công khai
+
+	
+
+HTTP client hiện có
+
+
+
+
+Website có JS, cần DOM đầy đủ
+
+	
+
+Chrome + bhkit
+
+
+
+
+Website chỉ có trạng thái thị giác
+
+	
+
+Chrome + vision fallback
+
+
+
+
+Crawl lớn, nhiều trang JS, đang nghẽn tài nguyên
+
+	
+
+Thử Lightpanda
+
+
+
+
+Website đăng nhập, tương tác tài khoản
+
+	
+
+Chrome profile phù hợp
+
+Với các dự án thu thập POI và dữ liệu website, HTTP-first + Chrome-fallback thường là điểm khởi đầu hợp lý hơn việc triển khai thêm browser engine.
+
+Tiêu chuẩn bật Lightpanda
+
+Benchmark tối thiểu 500–1.000 URL đại diện, gồm trang HTML tĩnh, React/Vue, dữ liệu tải bằng JS, pagination và các trang lỗi.
+
+Đề xuất chỉ adopt nếu đồng thời đạt:
+
+Độ đúng của các trường dữ liệu quan trọng ≥99,5% so với bộ gold dataset.
+
+Tốc độ xử lý thành công ≥2 lần Chrome ở workload cần JavaScript.
+
+Peak RAM giảm ≥50% trong cùng điều kiện concurrency.
+
+Crash rate ≤0,5%, có thể retry và fallback.
+
+Không phát sinh lỗi mất dữ liệu âm thầm hoặc lẫn session.
+
+Lợi ích vẫn rõ sau khi tính overhead WSL2/Docker, startup và việc bảo trì engine thứ hai.
+
+Các tỷ lệ là ngưỡng quyết định nội bộ đề xuất, không phải cam kết của Lightpanda.
+
+Không nên sử dụng Lightpanda để vượt chặn hoặc né chính sách truy cập website. Với crawl quy mô lớn cần áp dụng rate limit, điều khoản sử dụng và robots policy phù hợp.
+
+Nếu thử nghiệm trên Windows, cấp CDP port khác 9222, tuyệt đối không dùng chung Chrome debug profile đang sống. Ngoài ra README hiện tại cho biết Lightpanda bật telemetry mặc định; nên kiểm soát và tắt khi xử lý dữ liệu riêng tư. 
+GitHub
+
+6. Versioning, packaging và release gate
+
+Đây là phần mình muốn bổ sung vào quy trình M3 hiện tại.
+
+6.1. SemVer và hợp đồng tương thích
+
+Giữ nguyên các exported interface đã frozen.
+
+Phiên bản
+
+	
+
+Vai trò
+
+
+
+
+bhkit 0.5.0
+
+	
+
+Production baseline
+
+
+
+
+bhkit 0.6.0
+
+	
+
+M4 additive APIs, feature flags
+
+
+
+
+bhkit 0.6.x
+
+	
+
+Bugfix và compatibility
+
+
+
+
+bhkit 1.0.0
+
+	
+
+Chỉ khi cần đổi hợp đồng công khai
+
+Đừng nâng major version chỉ vì thêm vision hay lease.
+
+Mỗi release cần manifest chứa: version, commit SHA, hash artifact, trace schema version, browser compatibility đã kiểm chứng và danh sách tính năng bật mặc định.
+
+6.2. Deployment không ghi đè trực tiếp
+
+Đề xuất bố trí:
+
+Văn bản thuần túy
+%LOCALAPPDATA%\hermes\lib\
+  bhkit\
+    releases\
+      0.5.0\
+      0.6.0\
+    current.json
+
+Bootstrap/importer hiện tại sẽ cần điều chỉnh để đọc current.json. Đây là thay đổi một lần; các bản release về sau không cần ghi đè module đang vận hành.
+
+Quy trình:
+
+Build artifact từ commit đã khóa.
+
+Kiểm tra SHA-256 và interface compatibility.
+
+Cài release vào thư mục mới.
+
+Kiểm thử bằng Chrome debug profile cách ly.
+
+Canary trên một Hermes agent.
+
+Đổi con trỏ version nguyên tử, rồi chạy acceptance.
+
+Nếu fail, rollback con trỏ về 0.5.0 và khởi tạo lại executor liên quan.
+
+Không ghi đè file Python đang được import, và không tự động migrate dữ liệu khi chưa có rollback plan.
+
+6.3. Chrome compatibility gate
+
+Trước mỗi release và sau khi Chrome nâng cấp, chạy capability probe:
+
+Kết nối CDP và kiểm tra protocol metadata.
+
+Target discovery/attach/activate.
+
+DOM/Runtime/Input/Page hoạt động.
+
+Screenshot + viewport metrics.
+
+Network/Fetch interception.
+
+Upload/download/popup/frame/shadow regression.
+
+Session pin và multi-agent arbitration.
+
+CDP cung cấp endpoint /json/protocol để đọc schema protocol của browser đang chạy. Nên dùng capability probing thay vì chỉ kiểm tra chuỗi Chrome version. 
+chromedevtools.github.io
+
+Chrome từ phiên bản 136 yêu cầu remote debugging sử dụng thư mục dữ liệu không phải profile mặc định; cấu hình profile riêng của Hermes đang phù hợp với thay đổi này. 
+Chrome for Developers
+
+Khi nâng cấp Chrome, dùng một debug profile riêng để kiểm thử ghi, không chạy bài đối kháng trên profile giữ đăng nhập thực. Profile đang sống chỉ nên dùng smoke test read-only trước khi chấp nhận.
+
+6.4. Gate nghiệm thu M4
+
+Gate
+
+	
+
+Điều kiện đóng
+
+
+
+
+G4-0 — Baseline
+
+	
+
+Task suite và dữ liệu baseline được khóa
+
+
+
+
+G4-1 — Arbitration
+
+	
+
+Không có wrong-target write trong stress; crash recovery pass
+
+
+
+
+G4-2 — Action verification
+
+	
+
+Postcondition, ambiguous outcome và retry policy pass
+
+
+
+
+G4-3 — Visual autonomy
+
+	
+
+Visual task suite đạt ngưỡng
+
+
+
+
+G4-4 — Performance
+
+	
+
+Không regression đáng kể về latency/token
+
+
+
+
+G4-5 — Release integrity
+
+	
+
+Existing regression xanh, canary và rollback pass
+
+Giữ nguyên toàn bộ 9 verification gates hiện có, không dùng các gate mới để thay thế.
+
+7. Thứ tự thực thi mình chốt cho Hermes
+
+M4-A — Benchmark First
+
+Định nghĩa task suite, oracle, metrics và chụp baseline 0.5.0. Đồng thời dựng test tái hiện lỗi active-tab bị cướp.
+
+M4-B — Concurrency Safety
+
+SQLite tab lease, action mutex, target-scoped commands, fencing token và crash recovery. Gate này phải xanh trước khi cho nhiều writer chạy thật.
+
+M4-C — Verified Actions
+
+Typed action spec, scoped state-diff, postcondition và error classification. Đo lại trên đúng baseline.
+
+M4-D — Visual Fallback
+
+Screenshot grounding, coordinate transform, canvas/visual tasks và recovery. Không tạo planner mới.
+
+M4-E — Release 0.6.0
+
+Test toàn bộ, đo baseline-vs-candidate, canary, atomic deployment, rollback và báo cáo nghiệm thu.
+
+Cấu trúc repo bổ sung tối thiểu
+Văn bản thuần túy
+E:\hermes-browser-kit\
+  bhkit\
+    lease.py              # Mới
+    action_guard.py       # Mới
+    vision.py             # Mới
+    state_diff.py         # Mới
+
+  benchmark\
+    tasks.json
+    fixtures\
+    oracles\
+    runner.py
+    report.py
+
+  tests\
+    test_lease.py
+    test_action_guard.py
+    test_vision.py
+    test_state_diff.py
+
+  .orchestrator\
+    ...                    # Giữ nguyên
+
+Đây là cấu trúc logic đề xuất, cần đối chiếu cây repo thực tế trước khi tạo file để tránh trùng module hoặc phá cách tổ chức hiện tại.
+
+Quyết định cuối cùng
+
+Chốt phương án M4
+
+Build on bhkit, không replace bhkit.
+
+Giữ Chrome + CDP + Hermes orchestration. Bổ sung execution safety, verified action, vision fallback và benchmark. Chỉ tích hợp sản phẩm bên ngoài nếu nó thắng benchmark bằng số liệu thực tế.
+
+Mình đánh giá hiện trạng M1→M3 là nền tảng đủ tốt để làm việc này. Nhưng 32/32 selftest và E2E 27/27 chưa chứng minh Hermes là browser agent đáng tin trong môi trường nhiều agent tranh chấp. Điều đó chỉ được xác nhận khi M4 vượt qua task-level oracle, concurrency stress và recovery test.
+
+Ưu tiên tuyệt đối của mình là M4-A → M4-B → M4-C. Nếu ba phần này đạt nghiệm thu, Hermes đã tiến một bước lớn từ bộ công cụ browser-control sang một hệ thống thực thi tự động có khả năng kiểm chứng. Vision nên tiếp tục ngay sau đó; Lightpanda, multi-profile và Playwright sidecar chưa phải điều kiện để đóng M4.
+
+Cho đến nay, cuộc hội thoại này có hữu ích với bạn không?
+ChatGPT có thể mắc lỗi. Hãy kiểm tra thông tin quan trọng.
+Phản hồi mới nhất
+
+
+
+
+Cao
