@@ -261,14 +261,26 @@
     },
     {
       "id": "T-215",
-      "title": "M4-A: stateful fixture server + oracles + benchmark runner/report (24 tasks, 6 groups)",
-      "agent": "tbd",
-      "status": "queued",
+      "title": "M4-A: stateful fixture server (INTERFACES 5.1) + fixture pages (5.3) + tests/verify_fixture.py",
+      "agent": "cline",
+      "status": "dispatched",
+      "dispatch": "2026-10-17; model longcat-2.5-preview-free; worktree T-215; card _prompts/T-215.md; launcher timeout 2700",
       "scope": [
         "tests/site/**",
-        "benchmark/**",
-        "tests/README.md",
+        "tests/verify_fixture.py",
         "agent_logs/T-215_result.json"
+      ],
+      "deps": []
+    },
+    {
+      "id": "T-220",
+      "title": "M4-A: benchmark harness (INTERFACES 5.2) — tasks.json, drivers, runner, oracles, report, schema check, offline tests",
+      "agent": "opencode",
+      "status": "dispatched",
+      "dispatch": "2026-10-17 run2 after run1 provider error (model missing); model opencode-go/kimi-k2.7-code; worktree T-220; card _prompts/T-220.md; launcher timeout 2400",
+      "scope": [
+        "benchmark/**",
+        "agent_logs/T-220_result.json"
       ],
       "deps": []
     },
@@ -285,7 +297,8 @@
         "agent_logs/T-216_result.json"
       ],
       "deps": [
-        "T-215"
+        "T-215",
+        "T-220"
       ]
     },
     {
