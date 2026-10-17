@@ -263,26 +263,29 @@
       "id": "T-215",
       "title": "M4-A: stateful fixture server (INTERFACES 5.1) + fixture pages (5.3) + tests/verify_fixture.py",
       "agent": "cline",
-      "status": "dispatched",
+      "status": "done",
       "dispatch": "2026-10-17; model longcat-2.5-preview-free; worktree T-215; card _prompts/T-215.md; launcher timeout 2700",
       "scope": [
         "tests/site/**",
         "tests/verify_fixture.py",
         "agent_logs/T-215_result.json"
       ],
-      "deps": []
+      "deps": [],
+      "result": "tests/site/state.py + server.py + 8 fixture pages + verify_fixture.py (48/48 x2 on 8813/8814) + README; commit 456ad9d",
+      "notes": "cline run1 died mid-write (provider Endpoint unavailable), run2 died after writing verify_fixture.py chunk 3; Hermes completed the verifier, removed a duplicated trailing block in forms.html, normalized CRLF"
     },
     {
       "id": "T-220",
       "title": "M4-A: benchmark harness (INTERFACES 5.2) — tasks.json, drivers, runner, oracles, report, schema check, offline tests",
       "agent": "opencode",
-      "status": "dispatched",
+      "status": "in_progress",
       "dispatch": "2026-10-17 run2 after run1 provider error (model missing); model opencode-go/kimi-k2.7-code; worktree T-220; card _prompts/T-220.md; launcher timeout 2400",
       "scope": [
         "benchmark/**",
         "agent_logs/T-220_result.json"
       ],
-      "deps": []
+      "deps": [],
+      "notes": "opencode run1: model gone; run2: model access disabled; run3: zero files in 14 min (killed); cline run died mid-write (provider). Hermes finished harness: tasks.json (24), oracles, schema_check, drivers (base/stub/bhkit), runner, report, 19 tests, README; driver focus/dialog/frame fixes after first Chrome run"
     },
     {
       "id": "T-216",
