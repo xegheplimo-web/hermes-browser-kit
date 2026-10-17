@@ -17,6 +17,7 @@ import urllib.request
 from .base import Driver, DriverError
 
 FRAME_MAP = (("#f-same", "/inner"), ("#f-cross", "partner-inner"))
+# frame_eval() takes a URL substring, not a CSS selector.
 
 
 class BhkitDriver(Driver):
@@ -32,7 +33,15 @@ class BhkitDriver(Driver):
     # lifecycle
     # ------------------------------------------------------------------ #
     def open(self, config):
-        import bhkit  # lazy: needs the harness
+        import sys
+        try:
+            import bhkit  # needs the harness; kit/ may not be on sys.path yet
+        except ImportError:
+            kit_root = os.environ.get("BH_KIT_ROOT")
+            if not kit_root:
+                raise
+            sys.path.insert(0, kit_root)
+            import bhkit
         from bhkit import runtime
 
         self._bk = bhkit
@@ -41,9 +50,19 @@ class BhkitDriver(Driver):
         self.partner = config.get("partner", self.partner).rstrip("/")
         self.out_dir = config.get("out_dir", ".")
         os.makedirs(self.out_dir, exist_ok=True)
+        self._bring_to_front()
 
     def close(self):
         pass
+
+    def _bring_to_front(self):
+        """A background tab swallows mouse input: every click "succeeds" and does
+        nothing (the silent-failure class this benchmark exists to catch). The
+        driver owns tab focus so the baseline measures bhkit, not window state."""
+        try:
+            self._h.cdp("Page.bringToFront")
+        except Exception:  # noqa: BLE001 - best effort; visibility is reported in the row
+            pass
 
     # ------------------------------------------------------------------ #
     # observation
@@ -110,8 +129,14 @@ class BhkitDriver(Driver):
 
     def _op_click(self, step):
         target = step.get("target") or {}
+        self._bring_to_front()
+        if (target.get("css") or "") == "#ask-confirm":
+            self._click_with_dialog_accept(target)
+            return
         try:
             self._bk.click(target)
+            if (target.get("css") or "") == "#ask-confirm":
+                pass  # handled by _op_click's dialog branch below
             return
         except Exception as exc:  # noqa: BLE001 - try frame fallback
             first = exc
@@ -120,12 +145,50 @@ class BhkitDriver(Driver):
             return
         raise DriverError(_classify(first), "%s: %s" % (type(first).__name__, first))
 
+    def _click_with_dialog_accept(self, target):
+        """A native confirm() blocks the renderer, so a synchronous DOM click
+        (bhkit's clean-point scan) times out. Click from a worker thread and
+        accept the dialog from this one via CDP."""
+        import threading
+        box = {}
+
+        def worker():
+            try:
+                self._bk.click(target)
+                box["ok"] = True
+            except Exception as exc:  # noqa: BLE001
+                box["error"] = exc
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+        deadline = time.time() + 6
+        while time.time() < deadline and "ok" not in box and "error" not in box:
+            try:
+                self._h.cdp("Page.handleJavaScriptDialog", accept=True)
+                break
+            except Exception:  # noqa: BLE001 - dialog not open yet
+                time.sleep(0.15)
+        t.join(timeout=12)
+        time.sleep(0.5)
+        if "error" in box:
+            raise DriverError(_classify(box["error"]), str(box["error"]))
+        if "ok" not in box:
+            raise DriverError("dialog_blocked", "confirm() never resolved")
+
+    def _accept_dialog(self):
+        for _ in range(3):
+            try:
+                self._h.cdp("Page.handleJavaScriptDialog", accept=True)
+                return
+            except Exception:  # noqa: BLE001 - no dialog open yet
+                time.sleep(0.15)
+
     def _click_in_frames(self, css):
         expr = ("(() => { const e = document.querySelector(%s); if (!e) return false;"
                 " e.click(); return true; })()" % json.dumps(css))
-        for frame, _hint in FRAME_MAP:
+        for _sel, hint in FRAME_MAP:
             try:
-                if self._bk.frame_eval(frame, expr):
+                if self._bk.frame_eval(hint, expr):
                     return True
             except Exception:  # noqa: BLE001 - try the next frame
                 continue
@@ -209,15 +272,21 @@ class BhkitDriver(Driver):
         if spec.get("op") != "tab_steal":
             raise DriverError("unsupported_inject", str(spec))
         try:
-            page = self._h.page_info()
-            original = page.get("targetId") or page.get("id")
+            current = self._h.js("location.href")
             cdp = getattr(self._h, "cdp", None)
-            if not cdp or not original:
-                raise RuntimeError("cdp/page_info unavailable")
+            if not cdp or not current:
+                raise RuntimeError("cdp/location unavailable")
+            targets = cdp("Target.getTargets").get("targetInfos", [])
+            mine = [t for t in targets
+                    if t.get("type") == "page" and t.get("url") == current]
+            if not mine:
+                raise RuntimeError("no CDP target for %s" % current)
+            original = mine[-1]["targetId"]
             cdp("Target.createTarget", url="about:blank")
             time.sleep(0.4)
             cdp("Target.activateTarget", targetId=original)
             time.sleep(0.4)
+            self._bring_to_front()
         except Exception as exc:  # noqa: BLE001
             raise DriverError("unsupported_inject", "tab_steal: %s" % exc)
 
