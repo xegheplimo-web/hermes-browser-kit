@@ -1,14 +1,14 @@
 """Run the M4-A benchmark inside browser-harness (bhkit driver).
 
-    bash scripts/bhkit-run.sh scripts/bench-baseline.py bhkit-m4a -- <runner args>
+    BENCH_ARGS="--config baseline-0.5.0 --runs 3"         bash scripts/bhkit-run.sh scripts/bench-baseline.py bhkit-m4a
 
-Defaults to a 1-run baseline of all 24 tasks. Everything after `--` is passed
-through to benchmark/runner.py.
+browser_harness.run() takes its code from stdin and drops extra argv, so pass
+runner flags through the BENCH_ARGS env var. Defaults to a 1-run baseline.
 """
 import os
 import sys
 
-REPO = r"E:/hermes-browser-kit-worktrees/T-220"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 from benchmark import runner  # noqa: E402

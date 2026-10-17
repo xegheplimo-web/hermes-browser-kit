@@ -20,12 +20,13 @@ salvaged (see `.orchestrator/RUNS.jsonl`).
 |---|---|
 | success | **72 / 72 (100 %)**, all six groups 12/12 |
 | silent failures | **0** |
-| p50 | **1.43 s** |
-| p95 | **2.62 s** |
+| p50 | **1.38 s** |
+| p95 | **2.47 s** |
 | mean | 1.47 s |
 | error classes | none |
 
-Raw rows: `benchmark/results/baseline-0.5.0/rows.jsonl` (+ `summary.json`, `report.md`).
+Measured twice: once on the pre-fix fixture build (p50 1.43 s / p95 2.62 s) and again on the
+final merged tree at `ba330df` (**the numbers above**). Raw rows: `benchmark/results/baseline-0.5.0/rows.jsonl` (+ `summary.json`, `report.md`).
 These artifacts are gitignored (generated); the numbers above are the record.
 
 ## Why this baseline is honest (and where it is not)

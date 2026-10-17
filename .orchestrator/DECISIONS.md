@@ -169,3 +169,28 @@ One entry per binding decision. Newest at the bottom. Frozen interfaces/names ch
   ≤ +10%, retries down; G4-5 existing 9-step regression ×2 + canary/rollback. Silent failures = 0.
   Existing verification gates are kept, never replaced.
 - **Plan doc:** `docs/M4-PLAN.md`; queued tasks T-215…T-219.
+
+## D-014 — 2026-10-17 — M4-A baseline locked (gate G4-0)
+
+- **Inputs:** T-215 fixture server + `tests/verify_fixture.py` (49 checks, live ×2 on 8813/8814);
+  T-220 harness (`benchmark/`, 24 tasks / 6 groups, 8 oracle kinds, runner, report, 19 offline tests);
+  `docs/M4-A-BASELINE.md`.
+- **Decision:** the baseline is **bhkit 0.5.0 + the benchmark driver**, locked at
+  `benchmark/tasks.json` schema 1 with fixture determinism `state_hash 55603054316ee3ce…` (seed 1),
+  measured 24 tasks × 3 runs on Chrome 155 / debug :9222.
+  Result: **72/72 passed, 0 silent failures, p50 1.38 s, p95 2.47 s** (final tree `ba330df`).
+- **Honesty clause (binding for M4-B/C):** the driver carries three workarounds that are *not*
+  bhkit capability — `Page.bringToFront` (background tabs swallow mouse clicks silently),
+  worker-thread click + `Page.handleJavaScriptDialog` (native `confirm()` blocks the renderer),
+  and `frame_eval` with a URL substring (bhkit cannot cross a frame boundary by itself).
+  Any claim of "100 %" that hides these three is invalid. M4-C must absorb all three into
+  `kit/bhkit/` before 0.6.0; until then the baseline describes the assembled stack.
+- **Evidence of the failure class:** the very first Chrome run (no focus management) scored
+  **10/24 with 12 silent failures** — clicks reported ok while the page never changed. Kept as
+  `benchmark/results/v0-run1-hidden-tab`; this is why `silent_failure` is a first-class metric.
+- **Fixture-suite rule:** the frozen E2E owns `/api/gated` (must stay `200 LIVE` without cookies);
+  any gated-cookie behaviour belongs on a new route (`/api/gated-secure`). The fixture server must
+  refuse a duplicate bind (`SO_EXCLUSIVEADDRUSE`) — three stale servers had silently served an old
+  build on 8813/8814 during verification.
+- **Regression:** `bash scripts/regression.sh` **9/9 PASS** on the merged tree
+  (`verify_site`, `verify_bhkit_site 27/27`, observe, pin).

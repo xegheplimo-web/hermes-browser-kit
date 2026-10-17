@@ -29,7 +29,12 @@ canvas_click / net_events / net_wait; bhkit 0.3.0; selftest 21/21 + E2E 21/21 + 
 - 2026-10-11 — workspace created, control plane seeded, INTERFACES frozen (§1–§4, freeze record).
 
 ## In progress
-- none — M3 COMPLETE (2026-10-13: deploy 0.5.0 + live acceptance PASS; wave note below).
+- **M4-A COMPLETE (2026-10-17) — gate G4-0 locked** (D-014). Fixture server + 8 pages +
+  `tests/verify_fixture.py` (49 checks) merged from T-215; harness (`benchmark/`: 24 tasks /
+  6 groups, 8 oracle kinds, schema validator, base/stub/bhkit drivers, runner, report, 19 offline
+  tests) merged from T-220. Baseline on bhkit 0.5.0 + Chrome: **72/72 (100 %), 0 silent failures,
+  p50 1.43 s, p95 2.62 s** (`docs/M4-A-BASELINE.md`). Regression **9/9 PASS** on the merged tree.
+  Next: **M4-B (T-216)** lease + action guard + focus mutex.
 
 **M2 wave (2026-10-12 night) — COMPLETE:** freeze (INTERFACES §2.6–2.8, D-011) → T-210 ✓ (1e1c461,
 E2E n=26) · T-209 ✓ (afbd79b; Cline run 2 timed out at the wall with all 4 deliverables already on
@@ -56,9 +61,10 @@ box, real-click JS counter=1). **M3 CLOSED.** Trigger evidence: the 2026-10-13 m
 posting flow (task_end no-op across calls; overlay stole a covered-center click).
 
 ## Next up
-- **M4 — Reliable Browser Autonomy** (plan `docs/M4-PLAN.md`, D-013, 2026-10-17): M4-A benchmark
-  first (stateful fixture server + 24-task suite + oracles + 0.5.0 baseline) → M4-B lease and
-  action arbitration → M4-C verified actions → M4-D vision fallback → M4-E release 0.6.0.
+- **M4 — Reliable Browser Autonomy** (plan `docs/M4-PLAN.md`, D-013, D-014, 2026-10-17):
+  ~~M4-A benchmark~~ (DONE 2026-10-17, G4-0 locked) → **M4-B lease and action arbitration (T-216,
+  deps T-215+T-220 satisfied)** → M4-C verified actions (must absorb the three driver workarounds
+  from D-014) → M4-D vision fallback → M4-E release 0.6.0.
   Queued tasks T-215…T-219 (chain order).
 - Open item: T-206 (optional backlog) — Playwright sidecar spike, revisit only if a real task needs
   Playwright-only APIs (bhkit covers CDP flows).
