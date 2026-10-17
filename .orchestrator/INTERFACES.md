@@ -343,6 +343,9 @@ JSON everywhere. State is in-memory and deterministic: no wall-clock or RNG in c
   `select{target, value}` · `upload{target, path}` · `download{target, save}` ·
   `visual_click{instruction, expect}` · `wait{ms}` · `wait_visible{target, timeout_ms}`.
   `target` = `{"css": "..."}` | `{"text": "..."}`. Actor runs through the driver adapter.
+- `inject` steps (v1, concurrency group only): `{"op": "tab_steal", "at_step": N}` — the runner opens
+  and activates a second tab at that step (simulating another agent stealing the active tab), then
+  restores the task tab. Multi-agent write stress is **not** part of M4-A (it is gate G4-1, M4-B).
 - Oracles (v1): `state_records_contains` (subset match + count) · `state_records_count` ·
   `state_field_equals` · `url_matches` (regex) · `file_downloaded` (glob + min bytes + optional CSV
   row assert) · `upload_recorded` (name + sha256) · `page_text_contains` · `element_visible`.
@@ -360,7 +363,23 @@ JSON everywhere. State is in-memory and deterministic: no wall-clock or RNG in c
 - Run plan: 24 × 3 runs × 3 configs = **216 runs** (`bhkit-0.5.0`, `0.6.0-flag-off`,
   `0.6.0-flag-on`); config `0.6.0` runs only in M4-E.
 
-### 5.3 Lane ownership (M4-A)
+### 5.3 Fixture pages + stable element IDs (owner T-215)
+
+Same server/origin; existing site behaviour (M0–M3 checks) must stay intact. These IDs are the
+contract T-220's `tasks.json` binds to — do not rename.
+
+| Path | Stable elements | Behaviour |
+|---|---|---|
+| `/forms` | `#f-title`, `#f-amount`, `#f-status`, `#f-save`, `#records`; rows `[data-record-id]` with `.rec-title`, `.rec-amount`, `.rec-status`, `button.rec-delete`, `button.rec-edit` | save → `POST /api/records`; edit → PATCH; delete → DELETE; list renders server state |
+| `/forms?fixture=stale-list` | same | 800 ms after load the list re-renders with NEW nodes (stale locator) |
+| `/forms?fixture=overlay` | same + `#save-overlay` | overlay covers only `#f-save`'s centre; a clean edge point is clickable |
+| `/dynamic` | `#load-panel`, `#delayed-panel`, `#delayed-btn`, `#flaky-btn`, `#redirect-btn` | `/api/slow` (1.2 s panel), `/api/flaky?fail_times=2`, `/api/redirect` |
+| `/frames` | `#f-same` (same-origin `/inner`), `#f-cross` (partner origin `/partner-inner`), `#shadow-open` (open shadow root, inner `#shadow-btn`), `#shadow-closed` (closed shadow root, inner `#shadow-btn`), `#frame-log` | each inner button appends a record or writes `EV|frame|ok` to `#frame-log` |
+| `/ops` | `#up-file`, `#up-submit`, `#dl-report`, `#open-popup`, `#ask-confirm`, `#ops-log` | upload → `/api/upload`; download → `/api/report.csv`; popup → `/popup.html`; confirm dialog |
+| `/visual` | `canvas#cv` with `data-cx` / `data-cy` (drawn button centre), `#vstate` (state signalled only by colour/border), `#visual-log` | canvas hit inside the button rect writes `EV|canvas|ok`; `#vstate` toggles |
+| `/concurrency` | `#conc-field`, `#conc-save`, `#conc-log` | save appends a record; page reacts to `visibilitychange` |
+
+### 5.4 Lane ownership (M4-A)
 
 | Lane | Writes | Runs | Must not |
 |---|---|---|---|
