@@ -278,14 +278,15 @@
       "id": "T-220",
       "title": "M4-A: benchmark harness (INTERFACES 5.2) — tasks.json, drivers, runner, oracles, report, schema check, offline tests",
       "agent": "opencode",
-      "status": "in_progress",
+      "status": "done",
       "dispatch": "2026-10-17 run2 after run1 provider error (model missing); model opencode-go/kimi-k2.7-code; worktree T-220; card _prompts/T-220.md; launcher timeout 2400",
       "scope": [
         "benchmark/**",
         "agent_logs/T-220_result.json"
       ],
       "deps": [],
-      "notes": "opencode run1: model gone; run2: model access disabled; run3: zero files in 14 min (killed); cline run died mid-write (provider). Hermes finished harness: tasks.json (24), oracles, schema_check, drivers (base/stub/bhkit), runner, report, 19 tests, README; driver focus/dialog/frame fixes after first Chrome run"
+      "notes": "3 provider deaths (opencode x3, cline x1); harness completed by Hermes; driver fixes after the first Chrome run (focus/dialog/frame)",
+      "result": "benchmark/ 24 tasks + oracles + schema + drivers + runner + report + 19 tests; baseline 72/72, 0 silent, p50 1.38s"
     },
     {
       "id": "T-216",
@@ -302,7 +303,8 @@
       "deps": [
         "T-215",
         "T-220"
-      ]
+      ],
+      "notes": "deps satisfied: T-215 done + T-220 done (G4-0 locked). Ready to dispatch."
     },
     {
       "id": "T-217",
