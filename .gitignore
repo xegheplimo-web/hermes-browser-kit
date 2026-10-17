@@ -7,3 +7,6 @@ __pycache__/
 .bh-workspace/
 _scratch_ws/
 .devin/
+
+# benchmark output
+benchmark/results/
