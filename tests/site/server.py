@@ -13,6 +13,7 @@ import json
 import os
 import re
 import socket
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -28,6 +29,12 @@ class ExclusiveHTTPServer(ThreadingHTTPServer):
         if os.name == "nt":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return  # a benchmark run closing its page mid-request is normal
+        super().handle_error(request, client_address)
 from urllib.parse import urlparse, parse_qs
 
 from state import Store, RecordNotFound, ValidationError
