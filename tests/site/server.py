@@ -10,9 +10,24 @@ port is occupied (no silent fallback). Prints "LISTENING <port>/<partner>" once
 both are bound.
 """
 import json
+import os
 import re
+import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class ExclusiveHTTPServer(ThreadingHTTPServer):
+    """Windows lets several processes bind 127.0.0.1:<port> when SO_REUSEADDR is
+    set, so a stale fixture server can silently serve an old build and poison a
+    benchmark run. Refuse to share the port instead."""
+
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 from urllib.parse import urlparse, parse_qs
 
 from state import Store, RecordNotFound, ValidationError
@@ -219,6 +234,11 @@ class SiteHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(200, {"ok": True, "calls": n})
         elif path == "/api/gated":
+            # Legacy contract (M2/T-210): always LIVE, no cookie needed. The frozen
+            # interception E2E (tests/verify_bhkit_site.py b22/b25/b26) depends on it.
+            STORE.incr("gated_ok")
+            self._send_json(200, {"state": "LIVE"})
+        elif path == "/api/gated-secure":
             if self._has_unlock_cookie():
                 STORE.incr("gated_ok")
                 self._send_json(200, {"state": "LIVE"})
@@ -377,13 +397,13 @@ def main():
     servers = []
 
     try:
-        s1 = ThreadingHTTPServer(("127.0.0.1", args.port), SiteHandler)
+        s1 = ExclusiveHTTPServer(("127.0.0.1", args.port), SiteHandler)
         servers.append(s1)
     except OSError as e:
         errs.append("%d: %s" % (args.port, e))
 
     try:
-        s2 = ThreadingHTTPServer(("127.0.0.1", args.partner_port), PartnerHandler)
+        s2 = ExclusiveHTTPServer(("127.0.0.1", args.partner_port), PartnerHandler)
         servers.append(s2)
     except OSError as e:
         errs.append("%d: %s" % (args.partner_port, e))

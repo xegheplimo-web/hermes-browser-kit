@@ -73,7 +73,7 @@ everything else 404.
 python tests/verify_fixture.py --base http://127.0.0.1:8813 --partner http://127.0.0.1:8814
 ```
 
-48 checks: determinism, state shape, reset clearing, records CRUD/query, upload
+49 checks: determinism, state shape, reset clearing, records CRUD/query, upload
 + sha256, download + counters, flaky/gated/redirect, every page 200 with all
 stable ids, cross-origin wiring, legacy routes, partner origin, and a final
 same-seed determinism check. Prints `FIXTURE OK (n=48)` and exits 0, otherwise

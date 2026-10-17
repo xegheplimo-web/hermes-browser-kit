@@ -284,7 +284,14 @@ def main():
 
     site.post("/__reset", {"seed": 1})
     st, h, b = site.get("/api/gated")
-    check("gated: 401 before unlock", st == 401, "status=%s" % st)
+    try:
+        legacy = json.loads(b)
+    except Exception:
+        legacy = {}
+    check("gated: legacy route is LIVE without a cookie",
+          st == 200 and legacy.get("state") == "LIVE", "status=%s body=%r" % (st, b))
+    st, h, b = site.get("/api/gated-secure")
+    check("gated-secure: 401 before unlock", st == 401, "status=%s" % st)
     st, h, b = site.post("/api/unlock", {"token": "letmein"})
     cookie = ""
     for k, v in (h.items() if h else []):
@@ -292,7 +299,7 @@ def main():
             cookie = v.split(";")[0]
     check("unlock: 200 + Set-Cookie unlocked=1", st == 200 and cookie == "unlocked=1",
           "cookie=%s" % cookie)
-    st, h, b = site.get("/api/gated", headers={"Cookie": cookie})
+    st, h, b = site.get("/api/gated-secure", headers={"Cookie": cookie})
     check("gated: 200 after unlock (LIVE)",
           st == 200 and jbody(st, h, b).get("state") == "LIVE", "status=%s" % st)
     st, h, b = site.post("/api/unlock", {"token": "nope"})
