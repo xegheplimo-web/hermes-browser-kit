@@ -302,6 +302,72 @@ except Exception as _e:  # never break a browser_exec call
 - `docs/KIT.md` — usage guide (install, bootstrap, run, API pointer to this file). Root `README.md` —
   purpose + quickstart.
 
+## 5. M4-A benchmark contract (FROZEN — added 2026-10-17, D-013)
+
+Baseline measurement for M4. The baseline loop is **deterministic**: each task carries a declarative
+`actor` (no LLM in the loop), so baseline-vs-candidate differences come from the library, not from
+model variance. LLM-driven autonomy measurement is out of M4-A scope.
+
+### 5.1 Fixture server API (`tests/site/server.py`, owner T-215) — schema 1, additive
+
+JSON everywhere. State is in-memory and deterministic: no wall-clock or RNG in canonical state;
+`POST /__reset` is the only reset path.
+
+- `POST /__reset` body `{"seed": 1}` (optional) → `{"ok": true, "seed": 1, "state_hash": "<sha256>"}`.
+  Clears records/uploads/downloads/counters/flags and re-seeds defaults.
+- `GET /__state` → `{"seed", "records": [...], "uploads": [...], "downloads": [...],
+  "counters": {...}, "flags": {...}, "state_hash"}` (canonical: sorted keys, no timestamps).
+- `GET /__health` → `{"ok": true, "port": <int>}`.
+- Records: `GET /api/records?q=&sort=&limit=` → `{"items": [...], "total": n}` ·
+  `POST /api/records` (JSON `title`, `amount`, `status`) → 201 `{"id", "record"}` / 422
+  `{"errors": [...]}` · `PATCH /api/records/<id>` → `{"id", "record"}` / 404 ·
+  `DELETE /api/records/<id>` → `{"deleted": true, "id"}`.
+- Upload: `POST /api/upload` multipart field `file` → 201 `{"id", "name", "bytes", "sha256"}`,
+  recorded in `state.uploads`.
+- Download: `GET /api/report.csv` → deterministic CSV from seed rows +
+  `Content-Disposition: attachment; filename="report-<seed>.csv"`; increments `counters.download`.
+- Adversarial, deterministic per seed: `/api/slow?ms=N` · `/api/flaky?fail_times=N` (fails the first
+  N calls, counted) · `/api/gated` (401 until `POST /api/unlock` `{"token":"letmein"}`) ·
+  `/api/redirect?to=<path>` (302) · `/?fixture=stale-list` (list re-renders after 800 ms replacing
+  the node) · existing `#btn-part-cover` overlay and the upload/download pages stay unchanged.
+- Ports: contract ports are 8811 (site) / 8812 (partner). A worktree lane that needs a live site runs
+  `SITE_PORT=8813 PARTNER_PORT=8814`; **no lane drives the shared debug Chrome (:9222)**.
+
+### 5.2 Benchmark harness (`benchmark/`, owner T-220) — schema 1
+
+- `tasks.json`: `{schema, suite: "hermes-browser-bench-v1", base_url, partner_url,
+  groups: [dom_form, dynamic, frame_shadow, browser_ops, visual, concurrency],
+  tasks: [{id, group, title, start, goal, actor: [...], oracle: {...}, timeout_ms,
+  adversarial: [...]}]}` — **24 tasks, 4 per group**.
+- `actor` steps (v1): `goto{url}` · `click{target, expect?}` · `type{target, text}` ·
+  `select{target, value}` · `upload{target, path}` · `download{target, save}` ·
+  `visual_click{instruction, expect}` · `wait{ms}` · `wait_visible{target, timeout_ms}`.
+  `target` = `{"css": "..."}` | `{"text": "..."}`. Actor runs through the driver adapter.
+- Oracles (v1): `state_records_contains` (subset match + count) · `state_records_count` ·
+  `state_field_equals` · `url_matches` (regex) · `file_downloaded` (glob + min bytes + optional CSV
+  row assert) · `upload_recorded` (name + sha256) · `page_text_contains` · `element_visible`.
+  Oracles read server state / filesystem — **never** the actor's self-report.
+- `runner.py`: per (task, config, run): `POST /__reset` → new driver session → execute actor
+  (per-step trace) → evaluate oracle → append row to `benchmark/results/<stamp>/runs.jsonl`.
+  Row fields: `task_id, group, config, run, success, silent_failure, error_class, duration_s,
+  action_count, retries, trace_path`.
+- Drivers: `bhkit` only (`bhkit-0.5.0` today, `0.6.0` in M4-E). Adapter surface: `open(config) /
+  close() / step(step) / observe(target)`.
+- `report.py`: `summary.json` + `report.md` — success per task and group, p50/p95, retries,
+  silent failures, paired baseline-vs-candidate delta with bootstrap CI (≥1000 resamples); metrics
+  that are uninstrumented stay `null`, never 0.
+- `benchmark/fixtures/` generated deterministically + `SHA256SUMS`.
+- Run plan: 24 × 3 runs × 3 configs = **216 runs** (`bhkit-0.5.0`, `0.6.0-flag-off`,
+  `0.6.0-flag-on`); config `0.6.0` runs only in M4-E.
+
+### 5.3 Lane ownership (M4-A)
+
+| Lane | Writes | Runs | Must not |
+|---|---|---|---|
+| T-215 (Cline) | `tests/site/**` | dev site on 8813/8814 | touch `benchmark/`, `kit/`, Chrome |
+| T-220 (OpenCode) | `benchmark/**` | stub driver + fake HTTP fixture only | touch `tests/site/`, `kit/`, Chrome, real ports |
+| Hermes | integration, baseline run | 8811/8812 + shared debug Chrome | — |
+
 ## Freeze record
 
 - 2026-10-11 — §1, §2 (exceptions/API/trace), §3, §4 frozen by Hermes (Round 0, M0) BEFORE worktree
@@ -314,3 +380,6 @@ except Exception as _e:  # never break a browser_exec call
 - 2026-10-13 — §2.9 (click clean-point scan), §2.10 (task persistence) + §3 M3 addition
   (`#btn-part-cover`) frozen by Hermes BEFORE M3 worktrees (D-012); T-212/T-213 implement
   EXACTLY these surfaces. T-213 owns `selftest.py` (c22) this wave.
+- 2026-10-17 — §5 (M4-A benchmark contract: fixture API §5.1, harness schema §5.2, lane ownership
+  §5.3) frozen by Hermes BEFORE M4-A worktrees (D-013); T-215 implements §5.1 only, T-220
+  implements §5.2 only. No lane touches `kit/` or drives Chrome :9222 this wave.
