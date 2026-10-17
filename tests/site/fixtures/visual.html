@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixture: visual</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  #cv { border: 1px solid #333; cursor: pointer; }
+  #vstate { width: 64px; height: 40px; border: 2px solid #888;
+            background: #eee; margin: 8px 0; }
+  #vstate.on { background: #2e7d32; border: 3px solid #1b5e20; }
+  #visual-log li { font-family: monospace; }
+</style>
+</head>
+<body>
+<h2>fixture: visual</h2>
+
+<canvas id="cv" width="240" height="80" data-cx="120" data-cy="40"></canvas>
+<div id="vstate"></div>
+<ul id="visual-log"></ul>
+
+<script>
+/* Drawn button rect (60,10)-(180,70); centre (120,40) == data-cx/data-cy.
+   A canvas hit inside the rect writes EV|canvas|ok (INTERFACES §5.3) and
+   toggles #vstate — whose state is signalled ONLY by colour/border (no
+   text change). Clicking #vstate toggles it too. */
+var BTN = { x: 60, y: 10, w: 120, h: 60 };
+var cv = document.getElementById("cv");
+var ctx = cv.getContext("2d");
+var vstate = document.getElementById("vstate");
+
+function draw() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = vstate.classList.contains("on") ? "#2e7d32" : "#90a4ae";
+  ctx.fillRect(BTN.x, BTN.y, BTN.w, BTN.h);
+  ctx.strokeStyle = "#1b5e20";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(BTN.x, BTN.y, BTN.w, BTN.h);
+  ctx.fillStyle = "#fff";
+  ctx.font = "16px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("Visual OK", BTN.x + BTN.w / 2, BTN.y + BTN.h / 2);
+}
+
+function visualLog(line) {
+  var ul = document.getElementById("visual-log");
+  var li = document.createElement("li");
+  li.textContent = line;
+  ul.appendChild(li);
+}
+
+function toggleVstate() {
+  vstate.classList.toggle("on");
+  draw();
+}
+
+function canvasPoint(e) {
+  var rect = cv.getBoundingClientRect();
+  return {
+    x: (e.clientX - rect.left) * (cv.width / rect.width),
+    y: (e.clientY - rect.top) * (cv.height / rect.height)
+  };
+}
+
+cv.addEventListener("click", function (e) {
+  var p = canvasPoint(e);
+  var inside = p.x >= BTN.x && p.x <= BTN.x + BTN.w &&
+               p.y >= BTN.y && p.y <= BTN.y + BTN.h;
+  if (inside) {
+    visualLog("EV|canvas|ok");
+    toggleVstate();
+  } else {
+    visualLog("EV|canvas|miss");
+  }
+});
+
+vstate.addEventListener("click", toggleVstate);
+
+draw();
+</script>
+</body>
+</html>
