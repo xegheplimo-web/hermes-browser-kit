@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixture: forms</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  #save-cover-wrap { position: relative; display: inline-block; margin: 8px 0; }
+  #f-save { width: 160px; height: 48px; }
+  #save-overlay { position: absolute; left: 20%; top: 25%; width: 60%; height: 50%;
+                  background: rgba(0, 0, 0, 0.06); z-index: 5; display: none; }
+  #records .rec { border-bottom: 1px solid #ddd; padding: 4px 0; }
+  #records .rec-title, #records .rec-amount, #records .rec-status {
+    display: inline-block; min-width: 90px;
+  }
+  #form-err { color: #b00020; min-height: 1em; }
+</style>
+</head>
+<body>
+<h2>fixture: forms</h2>
+<div>
+  <input id="f-title" type="text" placeholder="title">
+  <input id="f-amount" type="number" placeholder="amount">
+  <select id="f-status">
+    <option value="active">active</option>
+    <option value="inactive">inactive</option>
+  </select>
+  <input id="f-id" type="hidden" value="">
+</div>
+<div id="save-cover-wrap">
+  <button id="f-save">save</button>
+  <div id="save-overlay"></div>
+</div>
+<div id="form-err"></div>
+<div id="records"></div>
+<script>
+var FIXTURE = new URLSearchParams(location.search).get("fixture");
+
+function renderInto(container, items) {
+  container.innerHTML = "";
+  items.forEach(function (r) {
+    var row = document.createElement("div");
+    row.className = "rec";
+    row.setAttribute("data-record-id", r.id);
+    var t = document.createElement("span");
+    t.className = "rec-title";
+    t.textContent = r.title;
+    var a = document.createElement("span");
+    a.className = "rec-amount";
+    a.textContent = r.amount;
+    var s = document.createElement("span");
+    s.className = "rec-status";
+    s.textContent = r.status;
+    var edit = document.createElement("button");
+    edit.className = "rec-edit";
+    edit.setAttribute("data-record-id", r.id);
+    edit.textContent = "edit";
+    var del = document.createElement("button");
+    del.className = "rec-delete";
+    del.setAttribute("data-record-id", r.id);
+    del.textContent = "delete";
+    row.appendChild(t); row.appendChild(a); row.appendChild(s);
+    row.appendChild(edit); row.appendChild(del);
+    container.appendChild(row);
+  });
+}
+
+function renderRecords() {
+  return fetch("/api/records").then(function (r) { return r.json(); })
+    .then(function (j) {
+      var box = document.getElementById("records");
+      if (box) { renderInto(box, j.items); }
+    });
+}
+
+document.getElementById("f-save").addEventListener("click", function () {
+  var id = document.getElementById("f-id").value;
+  var rawAmount = document.getElementById("f-amount").value;
+  var payload = {
+    title: document.getElementById("f-title").value,
+    amount: rawAmount === "" ? null : Number(rawAmount),
+    status: document.getElementById("f-status").value
+  };
+  var url = id ? "/api/records/" + id : "/api/records";
+  var method = id ? "PATCH" : "POST";
+  fetch(url, { method: method, headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload) })
+    .then(function (r) {
+      return r.json().then(function (j) { return { status: r.status, body: j }; });
+    })
+    .then(function (res) {
+      var err = document.getElementById("form-err");
+      if (res.status >= 400) { err.textContent = "ERROR"; return; }
+      err.textContent = "";
+      document.getElementById("f-id").value = "";
+      document.getElementById("f-title").value = "";
+      document.getElementById("f-amount").value = "";
+      renderRecords();
+    });
+});
+
+document.getElementById("records").addEventListener("click", function (e) {
+  var t = e.target;
+  if (!t || !t.getAttribute) { return; }
+  var id = t.getAttribute("data-record-id");
+  if (t.classList.contains("rec-edit")) {
+    fetch("/api/records").then(function (r) { return r.json(); })
+      .then(function (j) {
+        var rec = j.items.filter(function (x) { return x.id === id; })[0];
+        if (!rec) { return; }
+        document.getElementById("f-id").value = rec.id;
+        document.getElementById("f-title").value = rec.title;
+        document.getElementById("f-amount").value = rec.amount;
+        document.getElementById("f-status").value = rec.status;
+      });
+  } else if (t.classList.contains("rec-delete")) {
+    fetch("/api/records/" + id, { method: "DELETE" }).then(renderRecords);
+  }
+});
+
+if (FIXTURE === "overlay") {
+  document.getElementById("save-overlay").style.display = "block";
+}
+
+if (FIXTURE === "stale-list") {
+  setTimeout(function () {
+    fetch("/api/records").then(function (r) { return r.json(); })
+      .then(function (j) {
+        var old = document.getElementById("records");
+        var fresh = document.createElement("div");
+        fresh.id = "records";
+        renderInto(fresh, j.items);
+        old.parentNode.replaceChild(fresh, old);
+      });
+  }, 800);
+}
+
+renderRecords();
+</script>
+</body>
+</html>

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixture: frames</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  #f-same, #f-cross { display: block; width: 480px; height: 200px;
+                       border: 1px solid #456; margin: 8px 0; }
+  #shadow-open, #shadow-closed { display: inline-block; margin: 8px 16px 8px 0; }
+  #shadow-open button, #shadow-closed button { padding: 6px 12px; }
+  #frame-log li { font-family: monospace; }
+</style>
+</head>
+<body>
+<h2>fixture: frames</h2>
+
+<iframe id="f-same" src="/inner" title="same-origin inner frame"></iframe>
+<iframe id="f-cross" src="__PARTNER_ORIGIN__/partner-inner" title="cross-origin partner inner frame"></iframe>
+
+<div id="shadow-open"></div>
+<div id="shadow-closed"></div>
+
+<ul id="frame-log"></ul>
+
+<script>
+/* INTERFACES §5.3: each inner/shadow button appends a record AND writes
+   EV|frame|ok to #frame-log. Inner frames postMessage the parent (works for
+   same-origin and cross-origin iframes); shadow hosts act directly. */
+function frameLog(line) {
+  var ul = document.getElementById("frame-log");
+  var li = document.createElement("li");
+  li.textContent = line;
+  ul.appendChild(li);
+}
+
+function appendRecord(title) {
+  return fetch("/api/records", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: title, amount: 1, status: "active" })
+  }).then(function () {
+    frameLog("EV|frame|ok");
+  });
+}
+
+window.addEventListener("message", function (e) {
+  var d = e.data || {};
+  if (d.type !== "fixture-frame") { return; }
+  appendRecord(d.title || "frame");
+});
+
+function makeShadow(hostId, mode, label) {
+  var host = document.getElementById(hostId);
+  var root = host.attachShadow({ mode: mode });
+  var btn = document.createElement("button");
+  btn.id = "shadow-btn";
+  btn.textContent = label;
+  btn.addEventListener("click", function () {
+    appendRecord("shadow-" + mode);
+  });
+  root.appendChild(btn);
+}
+makeShadow("shadow-open", "open", "shadow open btn");
+makeShadow("shadow-closed", "closed", "shadow closed btn");
+</script>
+</body>
+</html>

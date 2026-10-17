@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixture: ops</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  #ops-log li { font-family: monospace; }
+  #dl-report { display: inline-block; margin: 8px 0; }
+</style>
+</head>
+<body>
+<h2>fixture: ops</h2>
+
+<input id="up-file" type="file">
+<button id="up-submit">upload</button>
+
+<a id="dl-report" href="/api/report.csv">download report</a>
+
+<button id="open-popup">open popup</button>
+<button id="ask-confirm">confirm</button>
+
+<ul id="ops-log"></ul>
+
+<script>
+function opsLog(line) {
+  var ul = document.getElementById("ops-log");
+  var li = document.createElement("li");
+  li.textContent = line;
+  ul.appendChild(li);
+}
+
+document.getElementById("up-submit").addEventListener("click", function () {
+  var input = document.getElementById("up-file");
+  var file = input.files && input.files[0];
+  if (!file) {
+    opsLog("EV|upload|no-file");
+    return;
+  }
+  var fd = new FormData();
+  fd.append("file", file, file.name);
+  fetch("/api/upload", { method: "POST", body: fd })
+    .then(function (r) { return r.json(); })
+    .then(function (j) { opsLog("EV|upload|ok|" + j.name + "|" + j.bytes); })
+    .catch(function () { opsLog("EV|upload|error"); });
+});
+
+document.getElementById("dl-report").addEventListener("click", function () {
+  opsLog("EV|download|ok");
+});
+
+document.getElementById("open-popup").addEventListener("click", function () {
+  window.open("/popup.html", "fixture-ops-popup");
+  opsLog("EV|popup|ok");
+});
+
+document.getElementById("ask-confirm").addEventListener("click", function () {
+  var yes = confirm("proceed with fixture ops?");
+  opsLog("EV|ask-confirm|ok|" + (yes ? "yes" : "no"));
+});
+</script>
+</body>
+</html>

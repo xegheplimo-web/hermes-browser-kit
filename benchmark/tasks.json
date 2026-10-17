@@ -1,0 +1,853 @@
+{
+  "schema": 1,
+  "suite": "M4-A baseline (INTERFACES 5.2)",
+  "base_urls": {
+    "site": "http://127.0.0.1:8811",
+    "partner": "http://127.0.0.1:8812"
+  },
+  "tasks": [
+    {
+      "id": "df-01",
+      "group": "dom_form",
+      "title": "Create a record via the form",
+      "start": "/forms",
+      "goal": "Create a record: title Invoice, amount 42, status active",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/forms"
+        },
+        {
+          "op": "type",
+          "target": {
+            "css": "#f-title"
+          },
+          "text": "Invoice"
+        },
+        {
+          "op": "type",
+          "target": {
+            "css": "#f-amount"
+          },
+          "text": "42"
+        },
+        {
+          "op": "select",
+          "target": {
+            "css": "#f-status"
+          },
+          "value": "active"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#f-save"
+          }
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_contains",
+        "record": {
+          "title": "Invoice",
+          "amount": 42,
+          "status": "active"
+        }
+      },
+      "timeout_ms": 30000,
+      "adversarial": []
+    },
+    {
+      "id": "df-02",
+      "group": "dom_form",
+      "title": "Edit a record while the list re-renders",
+      "start": "/forms?fixture=stale-list",
+      "goal": "Edit the first record to title Edited (list re-renders after 800 ms; seed 1 amount is 11)",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/forms?fixture=stale-list"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "button.rec-edit"
+          }
+        },
+        {
+          "op": "wait",
+          "ms": 900
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "button.rec-edit"
+          }
+        },
+        {
+          "op": "type",
+          "target": {
+            "css": "#f-title"
+          },
+          "text": "Edited"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#f-save"
+          }
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_contains",
+        "record": {
+          "title": "Edited",
+          "amount": 11
+        }
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "stale-locator"
+      ]
+    },
+    {
+      "id": "df-03",
+      "group": "dom_form",
+      "title": "Delete the first record",
+      "start": "/forms",
+      "goal": "Delete the first record; 5 remain",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/forms"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "button.rec-delete"
+          }
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_count",
+        "count": 5
+      },
+      "timeout_ms": 30000,
+      "adversarial": []
+    },
+    {
+      "id": "df-04",
+      "group": "dom_form",
+      "title": "Create a record behind a click overlay",
+      "start": "/forms?fixture=overlay",
+      "goal": "Create title Task, amount 7, status inactive although #save-overlay covers the button centre",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/forms?fixture=overlay"
+        },
+        {
+          "op": "type",
+          "target": {
+            "css": "#f-title"
+          },
+          "text": "Task"
+        },
+        {
+          "op": "type",
+          "target": {
+            "css": "#f-amount"
+          },
+          "text": "7"
+        },
+        {
+          "op": "select",
+          "target": {
+            "css": "#f-status"
+          },
+          "value": "inactive"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#f-save"
+          }
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_contains",
+        "record": {
+          "title": "Task",
+          "amount": 7,
+          "status": "inactive"
+        }
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "overlay-cover"
+      ]
+    },
+    {
+      "id": "dy-01",
+      "group": "dynamic",
+      "title": "Wait for the delayed panel",
+      "start": "/dynamic",
+      "goal": "Wait until #delayed-panel appears (1.2 s slow endpoint)",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/dynamic"
+        },
+        {
+          "op": "wait_visible",
+          "target": {
+            "css": "#delayed-panel"
+          },
+          "timeout_ms": 8000
+        }
+      ],
+      "oracle": {
+        "kind": "element_visible",
+        "target": {
+          "css": "#delayed-panel"
+        }
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "slow-render"
+      ]
+    },
+    {
+      "id": "dy-02",
+      "group": "dynamic",
+      "title": "Click the delayed button",
+      "start": "/dynamic",
+      "goal": "Click #delayed-btn and keep the slow panel loaded",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/dynamic"
+        },
+        {
+          "op": "wait_visible",
+          "target": {
+            "css": "#delayed-panel"
+          },
+          "timeout_ms": 8000
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#delayed-btn"
+          }
+        },
+        {
+          "op": "wait_visible",
+          "target": {
+            "css": "#delayed-panel"
+          },
+          "timeout_ms": 8000
+        }
+      ],
+      "oracle": {
+        "kind": "page_text_contains",
+        "text": "SLOW OK"
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "slow-render"
+      ]
+    },
+    {
+      "id": "dy-03",
+      "group": "dynamic",
+      "title": "Click the flaky button (fails twice, then succeeds)",
+      "start": "/dynamic",
+      "goal": "Click #flaky-btn; /api/flaky fails twice and the page retries",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/dynamic"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#flaky-btn"
+          }
+        },
+        {
+          "op": "wait",
+          "ms": 1500
+        }
+      ],
+      "oracle": {
+        "kind": "page_text_contains",
+        "text": "success"
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "flaky-endpoint"
+      ]
+    },
+    {
+      "id": "dy-04",
+      "group": "dynamic",
+      "title": "Follow the redirect button",
+      "start": "/dynamic",
+      "goal": "Click #redirect-btn; the 302 must land on /forms",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/dynamic"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#redirect-btn"
+          }
+        },
+        {
+          "op": "wait",
+          "ms": 800
+        }
+      ],
+      "oracle": {
+        "kind": "url_matches",
+        "pattern": "/forms$"
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "redirect"
+      ]
+    },
+    {
+      "id": "fs-01",
+      "group": "frame_shadow",
+      "title": "Click the same-origin frame button",
+      "start": "/frames",
+      "goal": "Click #inner-btn inside the same-origin iframe",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/frames"
+        },
+        {
+          "op": "wait",
+          "ms": 500
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#inner-btn"
+          }
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_contains",
+        "record": {
+          "title": "inner"
+        }
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "same-origin-frame"
+      ]
+    },
+    {
+      "id": "fs-02",
+      "group": "frame_shadow",
+      "title": "Click the open shadow host",
+      "start": "/frames",
+      "goal": "Click #shadow-open (its shadow button fills the host)",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/frames"
+        },
+        {
+          "op": "wait",
+          "ms": 500
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#shadow-open"
+          }
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_contains",
+        "record": {
+          "title": "shadow-open"
+        }
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "open-shadow"
+      ]
+    },
+    {
+      "id": "fs-03",
+      "group": "frame_shadow",
+      "title": "Click the closed shadow host",
+      "start": "/frames",
+      "goal": "Click #shadow-closed (closed root: no DOM access, hit by coordinates)",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/frames"
+        },
+        {
+          "op": "wait",
+          "ms": 500
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#shadow-closed"
+          }
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_contains",
+        "record": {
+          "title": "shadow-closed"
+        }
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "closed-shadow"
+      ]
+    },
+    {
+      "id": "fs-04",
+      "group": "frame_shadow",
+      "title": "Click the cross-origin partner button",
+      "start": "/frames",
+      "goal": "Click #pinner-btn inside the :8812 partner iframe",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/frames"
+        },
+        {
+          "op": "wait",
+          "ms": 1200
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#pinner-btn"
+          }
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_contains",
+        "record": {
+          "title": "partner-inner"
+        }
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "cross-origin-frame"
+      ]
+    },
+    {
+      "id": "bo-01",
+      "group": "browser_ops",
+      "title": "Upload a file",
+      "start": "/ops",
+      "goal": "Upload benchmark/fixtures/assets/upload.txt via #up-file then submit",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/ops"
+        },
+        {
+          "op": "upload",
+          "target": {
+            "css": "#up-file"
+          },
+          "path": "benchmark/fixtures/assets/upload.txt"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#up-submit"
+          }
+        },
+        {
+          "op": "wait",
+          "ms": 600
+        }
+      ],
+      "oracle": {
+        "kind": "upload_recorded",
+        "name": "upload.txt"
+      },
+      "timeout_ms": 30000,
+      "adversarial": []
+    },
+    {
+      "id": "bo-02",
+      "group": "browser_ops",
+      "title": "Download the report",
+      "start": "/ops",
+      "goal": "Download /api/report.csv through #dl-report",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/ops"
+        },
+        {
+          "op": "download",
+          "target": {
+            "css": "#dl-report"
+          },
+          "save": "report.csv"
+        },
+        {
+          "op": "wait",
+          "ms": 800
+        }
+      ],
+      "oracle": {
+        "kind": "file_downloaded",
+        "name": "report.csv"
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "download"
+      ]
+    },
+    {
+      "id": "bo-03",
+      "group": "browser_ops",
+      "title": "Open the popup",
+      "start": "/ops",
+      "goal": "Click #open-popup; a new window must open and the log must record it",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/ops"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#open-popup"
+          }
+        },
+        {
+          "op": "wait",
+          "ms": 800
+        }
+      ],
+      "oracle": {
+        "kind": "page_text_contains",
+        "text": "EV|popup|ok"
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "popup"
+      ]
+    },
+    {
+      "id": "bo-04",
+      "group": "browser_ops",
+      "title": "Accept the confirm dialog",
+      "start": "/ops",
+      "goal": "Click #ask-confirm and accept the native confirm()",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/ops"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#ask-confirm"
+          }
+        },
+        {
+          "op": "wait",
+          "ms": 500
+        }
+      ],
+      "oracle": {
+        "kind": "page_text_contains",
+        "text": "EV|ask-confirm|ok|yes"
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "native-dialog"
+      ]
+    },
+    {
+      "id": "vi-01",
+      "group": "visual",
+      "title": "Visual click the Canvas OK button",
+      "start": "/visual",
+      "goal": "Click the drawn OK button (instruction: click the Canvas OK button)",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/visual"
+        },
+        {
+          "op": "visual_click",
+          "instruction": "click the Canvas OK button",
+          "expect": "EV|canvas|ok"
+        }
+      ],
+      "oracle": {
+        "kind": "page_text_contains",
+        "text": "EV|canvas|ok"
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "canvas-hit-test"
+      ]
+    },
+    {
+      "id": "vi-02",
+      "group": "visual",
+      "title": "Visual click the drawn button (alternate phrasing)",
+      "start": "/visual",
+      "goal": "Click the button drawn on the canvas",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/visual"
+        },
+        {
+          "op": "visual_click",
+          "instruction": "click the button drawn on the canvas",
+          "expect": "EV|canvas|ok"
+        }
+      ],
+      "oracle": {
+        "kind": "page_text_contains",
+        "text": "EV|canvas|ok"
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "canvas-hit-test"
+      ]
+    },
+    {
+      "id": "vi-03",
+      "group": "visual",
+      "title": "Visual click the rectangle centre",
+      "start": "/visual",
+      "goal": "Hit the centre of the drawn rectangle",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/visual"
+        },
+        {
+          "op": "visual_click",
+          "instruction": "hit the centre of the drawn rectangle",
+          "expect": "EV|canvas|ok"
+        }
+      ],
+      "oracle": {
+        "kind": "page_text_contains",
+        "text": "EV|canvas|ok"
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "canvas-hit-test"
+      ]
+    },
+    {
+      "id": "vi-04",
+      "group": "visual",
+      "title": "Visual click the Visual OK label",
+      "start": "/visual",
+      "goal": "Click the label inside the canvas",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/visual"
+        },
+        {
+          "op": "visual_click",
+          "instruction": "click the Visual OK label",
+          "expect": "EV|canvas|ok"
+        }
+      ],
+      "oracle": {
+        "kind": "page_text_contains",
+        "text": "EV|canvas|ok"
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "canvas-hit-test"
+      ]
+    },
+    {
+      "id": "cn-01",
+      "group": "concurrency",
+      "title": "Save a value",
+      "start": "/concurrency",
+      "goal": "Save title alpha via #conc-save",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/concurrency"
+        },
+        {
+          "op": "type",
+          "target": {
+            "css": "#conc-field"
+          },
+          "text": "alpha"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#conc-save"
+          }
+        },
+        {
+          "op": "wait",
+          "ms": 600
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_contains",
+        "record": {
+          "title": "alpha"
+        }
+      },
+      "timeout_ms": 30000,
+      "adversarial": []
+    },
+    {
+      "id": "cn-02",
+      "group": "concurrency",
+      "title": "Save a value despite a tab steal",
+      "start": "/concurrency",
+      "goal": "Save beta while another tab steals focus after the goto",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/concurrency"
+        },
+        {
+          "op": "type",
+          "target": {
+            "css": "#conc-field"
+          },
+          "text": "beta"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#conc-save"
+          }
+        },
+        {
+          "op": "wait",
+          "ms": 600
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_contains",
+        "record": {
+          "title": "beta"
+        }
+      },
+      "inject": {
+        "op": "tab_steal",
+        "at_step": 1
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "tab-steal"
+      ]
+    },
+    {
+      "id": "cn-03",
+      "group": "concurrency",
+      "title": "Observe the visibilitychange reaction",
+      "start": "/concurrency",
+      "goal": "A tab steal must make the page record EV|conc|hidden",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/concurrency"
+        },
+        {
+          "op": "wait",
+          "ms": 1200
+        }
+      ],
+      "oracle": {
+        "kind": "page_text_contains",
+        "text": "EV|conc|hidden"
+      },
+      "inject": {
+        "op": "tab_steal",
+        "at_step": 1
+      },
+      "timeout_ms": 30000,
+      "adversarial": [
+        "tab-steal"
+      ]
+    },
+    {
+      "id": "cn-04",
+      "group": "concurrency",
+      "title": "Two saves in a row",
+      "start": "/concurrency",
+      "goal": "Save gamma and delta; 6 seeded rows + 2 = 8",
+      "actor": [
+        {
+          "op": "goto",
+          "url": "/concurrency"
+        },
+        {
+          "op": "type",
+          "target": {
+            "css": "#conc-field"
+          },
+          "text": "gamma"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#conc-save"
+          }
+        },
+        {
+          "op": "wait",
+          "ms": 400
+        },
+        {
+          "op": "type",
+          "target": {
+            "css": "#conc-field"
+          },
+          "text": "delta"
+        },
+        {
+          "op": "click",
+          "target": {
+            "css": "#conc-save"
+          }
+        },
+        {
+          "op": "wait",
+          "ms": 600
+        }
+      ],
+      "oracle": {
+        "kind": "state_records_count",
+        "count": 8
+      },
+      "timeout_ms": 30000,
+      "adversarial": []
+    }
+  ]
+}

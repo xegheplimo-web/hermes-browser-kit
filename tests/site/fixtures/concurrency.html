@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixture: concurrency</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  #conc-log li { font-family: monospace; }
+</style>
+</head>
+<body>
+<h2>fixture: concurrency</h2>
+
+<input id="conc-field" type="text" placeholder="record title">
+<button id="conc-save">save</button>
+
+<ul id="conc-log"></ul>
+
+<script>
+/* Save appends a record (INTERFACES §5.3); the page also reacts to
+   visibilitychange (tab steal simulation, M4-B gate G4-1). */
+function concLog(line) {
+  var ul = document.getElementById("conc-log");
+  var li = document.createElement("li");
+  li.textContent = line;
+  ul.appendChild(li);
+}
+
+document.getElementById("conc-save").addEventListener("click", function () {
+  var title = document.getElementById("conc-field").value || "conc";
+  fetch("/api/records", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: title, amount: 1, status: "active" })
+  }).then(function (r) {
+    if (!r.ok) { throw new Error("http " + r.status); }
+    concLog("EV|conc-save|ok|" + title);
+  }).catch(function () {
+    concLog("EV|conc-save|error");
+  });
+});
+
+document.addEventListener("visibilitychange", function () {
+  var state = document.visibilityState === "visible" ? "visible" : "hidden";
+  document.body.setAttribute("data-visible", state);
+  concLog("EV|conc|" + state);
+});
+</script>
+</body>
+</html>

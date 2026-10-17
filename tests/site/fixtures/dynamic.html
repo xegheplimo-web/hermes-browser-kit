@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixture: dynamic</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<h2>fixture: dynamic</h2>
+<div id="load-panel" style="display:none">loading…</div>
+<div id="delayed-panel" style="display:none">SLOW OK</div>
+<button id="delayed-btn">load slow panel</button>
+<button id="flaky-btn">flaky</button>
+<div id="flaky-out"></div>
+<button id="redirect-btn">redirect</button>
+<script>
+/* INTERFACES §5.3: /api/slow (1.2 s panel). Auto-runs on load and can be
+   re-triggered via #delayed-btn: #load-panel shows while fetching, then
+   #delayed-panel replaces it with the response body. */
+function slowLoad() {
+  document.getElementById("load-panel").style.display = "block";
+  document.getElementById("delayed-panel").style.display = "none";
+  fetch("/api/slow?ms=1200")
+    .then(function (r) { return r.text(); })
+    .then(function (text) {
+      document.getElementById("load-panel").style.display = "none";
+      var panel = document.getElementById("delayed-panel");
+      panel.textContent = text || "SLOW OK";
+      panel.style.display = "block";
+    });
+}
+
+document.getElementById("delayed-btn").addEventListener("click", slowLoad);
+slowLoad();
+
+function flakyAttempt(attemptsLeft) {
+  var out = document.getElementById("flaky-out");
+  fetch("/api/flaky?fail_times=2")
+    .then(function (r) {
+      if (!r.ok) { throw new Error("http " + r.status); }
+      out.textContent = "success";
+    })
+    .catch(function () {
+      if (attemptsLeft > 0) {
+        out.textContent = "error";
+        flakyAttempt(attemptsLeft - 1);
+      } else {
+        out.textContent = "error";
+      }
+    });
+}
+
+document.getElementById("flaky-btn").addEventListener("click", function () {
+  document.getElementById("flaky-out").textContent = "";
+  flakyAttempt(2);
+});
+
+document.getElementById("redirect-btn").addEventListener("click", function () {
+  window.location.href = "/api/redirect?to=/forms";
+});
+</script>
+</body>
+</html>

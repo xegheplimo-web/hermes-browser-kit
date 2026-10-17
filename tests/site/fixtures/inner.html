@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixture: same-origin inner</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<h2>same-origin inner</h2>
+<input id="inner-input" type="text" placeholder="inner input">
+<button id="inner-btn">inner btn</button>
+<ul id="inner-log"></ul>
+<script>
+/* Click asks the parent /frames page to append a record and log
+   EV|frame|ok (INTERFACES §5.3). */
+document.getElementById("inner-btn").addEventListener("click", function () {
+  var li = document.createElement("li");
+  li.textContent = "EV|inner-btn|ok";
+  document.getElementById("inner-log").appendChild(li);
+  parent.postMessage({ type: "fixture-frame", title: "inner" }, "*");
+});
+</script>
+</body>
+</html>

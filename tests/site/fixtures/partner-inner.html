@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixture: partner inner (cross-origin)</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<h2>partner inner (cross-origin)</h2>
+<input id="pinner-input" type="text" placeholder="partner inner input">
+<button id="pinner-btn">partner inner btn</button>
+<ul id="pinner-log"></ul>
+<script>
+/* Served by the partner server; clicks are proxied to the parent /frames
+   page via postMessage (cross-origin safe — the partner origin cannot fetch
+   the site API directly). */
+document.getElementById("pinner-btn").addEventListener("click", function () {
+  var li = document.createElement("li");
+  li.textContent = "EV|pinner-btn|ok";
+  document.getElementById("pinner-log").appendChild(li);
+  parent.postMessage({ type: "fixture-frame", title: "partner-inner" }, "*");
+});
+</script>
+</body>
+</html>
