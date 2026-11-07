@@ -10,14 +10,35 @@ NAME="${BH_DAEMON:-${2:-bhkit}}"
 # Windows python resolves to 'E:\e\...' (stray tree leak, T-201 finding).
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && { pwd -W 2>/dev/null || pwd; })"
 
-# Pinned browser-harness venv (Hermes install). Fallback: first discovered venv.
-VP="${BH_PYTHON:-C:/Users/atton/AppData/Local/hermes/installs/6e6d900815cdde0a/environments/c8665f59091846f3a5576e2fe8255c49/venv/Scripts/python.exe}"
-if [ ! -f "$VP" ]; then
-  ALT="$(ls -d /c/Users/atton/AppData/Local/hermes/installs/*/environments/*/venv/Scripts/python.exe 2>/dev/null | head -1 || true)"
-  if [ -n "$ALT" ]; then VP="C:${ALT#/c}"; fi
+# Browser-harness python resolution (order matters — verified 2026-11-07):
+#   1. BH_PYTHON        explicit override, always wins
+#   2. facts.json       the install's RECORDED active venv (authoritative)
+#   3. import probe     first venv that can actually import browser_harness
+# A hard-coded venv hash is NOT used: Hermes re-creates environments on update,
+# so any pinned path is stale sooner or later. The old lexical `head -1`
+# fallback picked a venv WITHOUT browser_harness and every snippet died with
+# "No module named 'browser_harness'" while the kit code was fine.
+HERMES_HOME="${HERMES_HOME:-${LOCALAPPDATA:-$HOME/AppData/Local}/hermes}"
+VP="${BH_PYTHON:-}"
+if [ -z "$VP" ] || [ ! -f "$VP" ]; then
+  VP=""
+  FACTS="$(ls -t "$HERMES_HOME"/installs/*/facts.json 2>/dev/null | head -1 || true)"
+  if [ -n "$FACTS" ]; then
+    ENVW="$(sed -n 's/.*"environment"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$FACTS" \
+              | head -1 | sed 's|\\\\|/|g')"
+    if [ -n "$ENVW" ] && [ -f "$ENVW/Scripts/python.exe" ]; then
+      VP="$ENVW/Scripts/python.exe"
+    fi
+  fi
 fi
-if [ ! -f "$VP" ]; then
-  echo "bhkit-run.sh: cannot locate browser-harness python (set BH_PYTHON)" >&2
+if [ -z "$VP" ] || [ ! -f "$VP" ]; then
+  for cand in "$HERMES_HOME"/installs/*/environments/*/venv/Scripts/python.exe; do
+    [ -f "$cand" ] || continue
+    if "$cand" -c 'import browser_harness' >/dev/null 2>&1; then VP="$cand"; break; fi
+  done
+fi
+if [ -z "$VP" ] || [ ! -f "$VP" ]; then
+  echo "bhkit-run.sh: cannot locate a browser_harness-capable python (set BH_PYTHON)" >&2
   exit 3
 fi
 

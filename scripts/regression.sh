@@ -26,14 +26,31 @@ cd "$REPO" || { echo "regression.sh: cannot cd to $REPO" >&2; exit 1; }
 PORT_MAIN=8811
 PORT_PARTNER=8812
 
-# Pinned browser-harness venv python — same resolution as scripts/bhkit-run.sh.
-VP="${BH_PYTHON:-C:/Users/atton/AppData/Local/hermes/installs/6e6d900815cdde0a/environments/c8665f59091846f3a5576e2fe8255c49/venv/Scripts/python.exe}"
-if [ ! -f "$VP" ]; then
-  ALT="$(ls -d /c/Users/atton/AppData/Local/hermes/installs/*/environments/*/venv/Scripts/python.exe 2>/dev/null | head -1 || true)"
-  if [ -n "$ALT" ]; then VP="C:${ALT#/c}"; fi
+# Browser-harness python resolution — identical policy to scripts/bhkit-run.sh:
+#   1. BH_PYTHON  ·  2. facts.json (recorded active venv)  ·  3. import probe.
+# Never a hard-pinned venv hash (Hermes re-creates environments) and never a
+# lexical `head -1` (it picked a venv without browser_harness — 2026-11-07).
+HERMES_HOME="${HERMES_HOME:-${LOCALAPPDATA:-$HOME/AppData/Local}/hermes}"
+VP="${BH_PYTHON:-}"
+if [ -z "$VP" ] || [ ! -f "$VP" ]; then
+  VP=""
+  FACTS="$(ls -t "$HERMES_HOME"/installs/*/facts.json 2>/dev/null | head -1 || true)"
+  if [ -n "$FACTS" ]; then
+    ENVW="$(sed -n 's/.*"environment"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$FACTS" \
+              | head -1 | sed 's|\\\\|/|g')"
+    if [ -n "$ENVW" ] && [ -f "$ENVW/Scripts/python.exe" ]; then
+      VP="$ENVW/Scripts/python.exe"
+    fi
+  fi
 fi
-if [ ! -f "$VP" ]; then
-  echo "regression.sh: cannot locate browser-harness python (set BH_PYTHON)" >&2
+if [ -z "$VP" ] || [ ! -f "$VP" ]; then
+  for cand in "$HERMES_HOME"/installs/*/environments/*/venv/Scripts/python.exe; do
+    [ -f "$cand" ] || continue
+    if "$cand" -c 'import browser_harness' >/dev/null 2>&1; then VP="$cand"; break; fi
+  done
+fi
+if [ -z "$VP" ] || [ ! -f "$VP" ]; then
+  echo "regression.sh: cannot locate a browser_harness-capable python (set BH_PYTHON)" >&2
   exit 3
 fi
 
@@ -232,6 +249,14 @@ step6_stop_site() {
 
 preflight() {
   local o1 o2
+  # A resolved-but-wrong interpreter is the failure mode that made the whole
+  # suite look broken (2026-11-07): assert the import here, fail fast and loud.
+  if ! "$VP" -c 'import browser_harness' >/dev/null 2>&1; then
+    echo "regression.sh: resolved python cannot import browser_harness — $VP" >&2
+    echo "  fix: set BH_PYTHON to a browser-harness venv, or repair the Hermes install" >&2
+    return 1
+  fi
+  echo "python: $VP (browser_harness importable)"
   o1="$(port_owner "$PORT_MAIN")"
   o2="$(port_owner "$PORT_PARTNER")"
   if [ -n "$o1" ] || [ -n "$o2" ]; then

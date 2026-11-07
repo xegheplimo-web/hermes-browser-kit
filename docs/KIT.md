@@ -96,7 +96,8 @@ scripts/bhkit-run.sh <code-file> [daemon-name]
 ```
 
 `<code-file>` runs inside `python -m browser_harness.run`
-(browser-harness 0.1.13, Hermes' pinned venv) against the shared debug Chrome
+(browser-harness, resolved from the Hermes install's `facts.json` — the venv
+recorded as ACTIVE) against the shared debug Chrome
 at `http://127.0.0.1:9222`. Exit code 0 means the snippet ran to completion;
 stdout carries the snippet's prints.
 
@@ -215,6 +216,13 @@ Full contract: `.orchestrator/INTERFACES.md` §2.4.
   Hermes `_workspace_dir` copies it into every fresh workspace. If a call still
   reports `NameError: wait_until`, write the §3 snippet into the workspace's
   `agent_helpers.py` manually — the next call auto-imports.
+- **`No module named 'browser_harness'` on every snippet** = the runner resolved
+  the wrong interpreter (Hermes re-creates environments on update, so a pinned
+  venv path goes stale). The runner now resolves `BH_PYTHON` → the ACTIVE venv
+  from the install's `facts.json` → the first venv that can actually
+  `import browser_harness`. `scripts/regression.sh` asserts the import during
+  preflight and prints the chosen python; `bash scripts/test-python-resolution.sh`
+  is the standalone guard for exactly this failure.
 - **`scan.used=true` but the wrong element still received the click?** An
   overlay deliberately covers the target's center and the scan picked the
   nearest clean edge point — check who owns the overlay and its z-order; if

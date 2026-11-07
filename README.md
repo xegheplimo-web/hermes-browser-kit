@@ -24,3 +24,5 @@ for the trace. Five commands at most, no admin, no new pip packages.
 - Usage, install, bootstrap, run, API, trace, troubleshooting: `docs/KIT.md`
 - Frozen contracts (harness convention §1, bhkit API §2, bootstrap §4):
   `.orchestrator/INTERFACES.md`
+- Cross-repo map (what the orchestrator owns vs this kit) + skill routing:
+  `E:\hermes-orchestrator\.orchestrator\STACK.md`
