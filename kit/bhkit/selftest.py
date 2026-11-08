@@ -448,7 +448,8 @@ def run_selftest():
     # selftest_cases() -> {name: callable}; callables run inside the harness and
     # raise on failure. Names must be globally unique (prefixes o_/x_/s_).
     import importlib as _il
-    for _mod_name in ("bhkit.observe", "bhkit.intercept", "bhkit.session"):
+    for _mod_name in ("bhkit.observe", "bhkit.intercept", "bhkit.session",
+                      "bhkit.lease", "bhkit.action_guard"):
         try:
             _mod = _il.import_module(_mod_name)
         except ImportError:

@@ -1,0 +1,569 @@
+"""bhkit lease — exclusive per-tab leases (INTERFACES §6.1, FROZEN surface).
+
+Stdlib ``sqlite3`` store, no service. GLOBAL by design: cooperating agents run
+in different processes/workspaces, but the arbitration point is the shared
+Chrome. Key = ``(browser_instance, target_id)`` where ``browser_instance`` is
+the browser UUID from ``GET http://<cdp>/json/version``
+``webSocketDebuggerUrl`` (stable per Chrome process — a new Chrome process is
+a new instance, so old leases are never honored).
+
+``epoch`` is a monotonically increasing INTEGER fencing token. The store keeps
+a single global AUTOINCREMENT sequence so an epoch identifies exactly one lease
+row across all (instance, target) keys — per-key epochs still increase
+monotonically, and ``lease_release(epoch)`` / ``lease_renew(epoch)`` stay
+unambiguous with the frozen signatures.
+
+Expiry is TTL-based; there is no heartbeat daemon. A lease held by a live
+owner is exclusive; an expired lease is NOT exclusive (takeover bumps epoch).
+
+Import-safe outside a harness (§2.1): stdlib only, no browser_harness access.
+"""
+import contextlib
+import json
+import os
+import re
+import socket
+import sqlite3
+import time
+import urllib.request
+import uuid
+
+_LEASE_TTL = 15.0
+
+
+def _hermes_home():
+    raw = os.environ.get("HERMES_HOME")
+    if raw:
+        return raw
+    base = os.environ.get("LOCALAPPDATA")
+    if base:
+        return os.path.join(base, "hermes")
+    return os.path.join(os.path.expanduser("~"), ".hermes")
+
+
+def _db_path():
+    override = os.environ.get("BH_LEASE_DB")
+    if override:
+        return override
+    return os.path.join(_hermes_home(), "state", "bhkit-lease.sqlite")
+
+
+def _cdp_http():
+    return (
+        os.environ.get("BH_CDP_URL")
+        or os.environ.get("BU_CDP_URL")
+        or "http://127.0.0.1:9222"
+    ).rstrip("/")
+
+
+def _browser_instance():
+    """UUID of the browser process behind the CDP endpoint (§6.1).
+
+    Falls back to a deterministic ``unreachable:<cdp>`` tag when /json/version
+    cannot be fetched (offline lease tests, dead browser) so the store still
+    works — leases just key under the fallback instance consistently.
+    """
+    cdp = _cdp_http()
+    try:
+        with urllib.request.urlopen(cdp + "/json/version", timeout=1.5) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        ws = str(data.get("webSocketDebuggerUrl") or "")
+        m = re.search(
+            r"/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+            r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b",
+            ws,
+        )
+        if m:
+            return m.group(1)
+        if ws:
+            return ws
+    except Exception:
+        pass
+    return "unreachable:" + cdp
+
+
+_RUN_ID = None
+
+
+def _run_id():
+    """Process run id: env BH_RUN_ID else ``host:pid:uuid8`` (stable per process).
+
+    MUST be stable: lease_acquire/lease_hold/lease_renew compare owner_run_id
+    for same-owner depth sharing — a fresh uuid per call would make every
+    acquire look like a different owner (conflict on re-entry)."""
+    global _RUN_ID
+    rid = os.environ.get("BH_RUN_ID")
+    if rid:
+        return rid
+    if _RUN_ID is None:
+        _RUN_ID = "%s:%d:%s" % (
+            socket.gethostname(), os.getpid(), uuid.uuid4().hex[:8]
+        )
+    return _RUN_ID
+
+
+_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS leases("
+    " instance TEXT NOT NULL,"
+    " target_id TEXT NOT NULL,"
+    " epoch INTEGER NOT NULL,"
+    " owner_run_id TEXT NOT NULL,"
+    " expires_at REAL NOT NULL,"
+    " depth INTEGER NOT NULL DEFAULT 1,"
+    " created_at REAL NOT NULL,"
+    " PRIMARY KEY (instance, target_id));"
+    "CREATE TABLE IF NOT EXISTS lease_epochs("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT);"
+)
+
+
+def _connect():
+    path = _db_path()
+    directory = os.path.dirname(os.path.abspath(path))
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    con = sqlite3.connect(path, timeout=10.0)
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA busy_timeout=10000")
+        con.executescript(_SCHEMA)
+    except Exception:
+        con.close()
+        raise
+    return con
+
+
+def _acquire_once(instance, target_id, run_id, ttl):
+    """Single-shot acquire inside BEGIN IMMEDIATE. Returns the result dict."""
+    now = time.time()
+    expires = now + float(ttl)
+    con = _connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute(
+            "SELECT epoch, owner_run_id, expires_at, depth FROM leases"
+            " WHERE instance=? AND target_id=?",
+            (instance, target_id),
+        ).fetchone()
+        if row is not None and row[2] > now:
+            if row[1] == run_id:
+                # Same owner re-entering (e.g. lease_hold + a guarded action
+                # inside it): share the epoch, count depth so the inner
+                # release does not drop the outer hold, refresh expiry.
+                con.execute(
+                    "UPDATE leases SET expires_at=?, depth=depth+1"
+                    " WHERE instance=? AND target_id=?",
+                    (expires, instance, target_id),
+                )
+                con.commit()
+                return {
+                    "ok": True,
+                    "epoch": row[0],
+                    "owner_run_id": run_id,
+                    "expires_at": expires,
+                }
+            con.commit()
+            return {
+                "ok": False,
+                "outcome": "LEASE_CONFLICT",
+                "owner_run_id": row[1],
+                "expires_at": row[2],
+            }
+        cur = con.execute("INSERT INTO lease_epochs DEFAULT VALUES")
+        epoch = int(cur.lastrowid)
+        con.execute(
+            "INSERT INTO leases(instance,target_id,epoch,owner_run_id,"
+            "expires_at,depth,created_at) VALUES(?,?,?,?,?,1,?)"
+            " ON CONFLICT(instance,target_id) DO UPDATE SET"
+            " epoch=excluded.epoch, owner_run_id=excluded.owner_run_id,"
+            " expires_at=excluded.expires_at, depth=1,"
+            " created_at=excluded.created_at",
+            (instance, target_id, epoch, run_id, expires, now),
+        )
+        con.commit()
+        return {
+            "ok": True,
+            "epoch": epoch,
+            "owner_run_id": run_id,
+            "expires_at": expires,
+        }
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        con.close()
+
+
+def lease_acquire(target_id, run_id=None, ttl=15.0, wait=0.0):
+    """Acquire the exclusive lease on ``(browser_instance, target_id)``.
+
+    ok → ``{ok: True, epoch, owner_run_id, expires_at}``.
+    Held by a live owner and ``wait`` exhausted →
+    ``{ok: False, outcome: "LEASE_CONFLICT", owner_run_id, expires_at}``.
+    ``run_id`` defaults to the process run id (env ``BH_RUN_ID`` else
+    ``host:pid:uuid8``). ``wait`` seconds of retry before reporting conflict.
+    """
+    run_id = run_id or _run_id()
+    instance = _browser_instance()
+    deadline = time.time() + max(0.0, float(wait))
+    while True:
+        res = _acquire_once(instance, target_id, run_id, ttl)
+        if res.get("ok") or time.time() >= deadline:
+            return res
+        time.sleep(0.05)
+
+
+def lease_renew(epoch, ttl=15.0):
+    """Extend a held lease. ``{ok: True, expires_at}`` or
+    ``{ok: False, outcome: "LEASE_LOST"}`` when expired/replaced/released."""
+    now = time.time()
+    expires = now + float(ttl)
+    con = _connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute(
+            "SELECT expires_at FROM leases WHERE epoch=?", (int(epoch),)
+        ).fetchone()
+        if row is None or row[0] <= now:
+            con.commit()
+            return {"ok": False, "outcome": "LEASE_LOST"}
+        con.execute(
+            "UPDATE leases SET expires_at=? WHERE epoch=?", (expires, int(epoch))
+        )
+        con.commit()
+        return {"ok": True, "expires_at": expires}
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        con.close()
+
+
+def lease_release(epoch):
+    """Release a lease. Idempotent — ``{ok: bool, released: bool}``.
+
+    ``released`` is True only when this call dropped the last hold (depth
+    accounting keeps outer ``lease_hold`` scopes alive across nested
+    same-owner acquires).
+    """
+    con = _connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute(
+            "SELECT depth FROM leases WHERE epoch=?", (int(epoch),)
+        ).fetchone()
+        if row is None:
+            con.commit()
+            return {"ok": True, "released": False}
+        if row[0] > 1:
+            con.execute(
+                "UPDATE leases SET depth=depth-1 WHERE epoch=?", (int(epoch),)
+            )
+            con.commit()
+            return {"ok": True, "released": False}
+        con.execute("DELETE FROM leases WHERE epoch=?", (int(epoch),))
+        con.commit()
+        return {"ok": True, "released": True}
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        con.close()
+
+
+def lease_status(target_id=None):
+    """Diagnostic listing of leases (``{leases: [...], count: n}``)."""
+    now = time.time()
+    con = _connect()
+    try:
+        if target_id is None:
+            rows = con.execute(
+                "SELECT instance,target_id,epoch,owner_run_id,expires_at,depth"
+                " FROM leases ORDER BY instance,target_id"
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT instance,target_id,epoch,owner_run_id,expires_at,depth"
+                " FROM leases WHERE target_id=? ORDER BY instance",
+                (target_id,),
+            ).fetchall()
+    finally:
+        con.close()
+    leases = [
+        {
+            "instance": r[0],
+            "target_id": r[1],
+            "epoch": r[2],
+            "owner_run_id": r[3],
+            "expires_at": r[4],
+            "depth": r[5],
+            "expired": r[4] <= now,
+        }
+        for r in rows
+    ]
+    return {"leases": leases, "count": len(leases)}
+
+
+def _pid_alive(pid):
+    """Best-effort liveness check for a same-host pid (lease_gc orphans)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return True  # unparseable owner -> assume alive (conservative)
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong(0)
+                ok = ctypes.windll.kernel32.GetExitCodeProcess(
+                    h, ctypes.byref(code)
+                )
+                return bool(ok) and code.value == 259  # STILL_ACTIVE
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:
+            return True  # cannot determine -> do not drop
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _orphaned(owner_run_id):
+    """owner_run_id ``host:pid:hex`` on THIS host whose pid is dead."""
+    try:
+        host, pid, _tail = str(owner_run_id).rsplit(":", 2)
+    except ValueError:
+        return False
+    if host.lower() != socket.gethostname().lower():
+        return False
+    return not _pid_alive(pid)
+
+
+def lease_gc():
+    """Drop expired leases + orphans of dead same-host pids. ``{dropped: n}``."""
+    now = time.time()
+    con = _connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        rows = con.execute(
+            "SELECT epoch, owner_run_id, expires_at FROM leases"
+        ).fetchall()
+        doomed = [
+            r[0]
+            for r in rows
+            if r[2] <= now or _orphaned(r[1])
+        ]
+        for epoch in doomed:
+            con.execute("DELETE FROM leases WHERE epoch=?", (epoch,))
+        con.commit()
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        con.close()
+    return {"dropped": len(doomed)}
+
+
+@contextlib.contextmanager
+def lease_hold(target_id, ttl=15.0, wait=0.0):
+    """Context manager: acquire → yield epoch → release in finally.
+
+    Yields the integer ``epoch`` on success, ``None`` when the lease could
+    not be acquired within ``wait`` (check the yield value; conflict details
+    via ``lease_status``/``lease_acquire``).
+    """
+    res = lease_acquire(target_id, ttl=ttl, wait=wait)
+    epoch = res.get("epoch") if res.get("ok") else None
+    try:
+        yield epoch
+    finally:
+        if epoch is not None:
+            lease_release(epoch)
+
+
+def selftest_cases():
+    """l1..l6 lease cases — offline (temp BH_LEASE_DB, no browser/CDP)."""
+    import tempfile
+
+    def _tmpdb():
+        d = tempfile.mkdtemp(prefix="bhkit-lease-test-")
+        return os.path.join(d, "lease.sqlite")
+
+    def _with_db(fn):
+        old = os.environ.get("BH_LEASE_DB")
+        os.environ["BH_LEASE_DB"] = _tmpdb()
+        try:
+            fn()
+        finally:
+            if old is None:
+                os.environ.pop("BH_LEASE_DB", None)
+            else:
+                os.environ["BH_LEASE_DB"] = old
+
+    def l1_acquire_release():
+        def go():
+            t = "l1-tab"
+            r1 = lease_acquire(t, run_id="l1-a", ttl=30)
+            assert r1["ok"] is True, r1
+            assert isinstance(r1["epoch"], int) and r1["epoch"] >= 1, r1
+            assert r1["owner_run_id"] == "l1-a", r1
+            assert r1["expires_at"] > time.time(), r1
+            rel = lease_release(r1["epoch"])
+            assert rel == {"ok": True, "released": True}, rel
+            assert lease_status(t)["count"] == 0
+            # idempotent release of the same epoch
+            rel2 = lease_release(r1["epoch"])
+            assert rel2["released"] is False, rel2
+            r2 = lease_acquire(t, run_id="l1-a", ttl=30)
+            assert r2["ok"] and r2["epoch"] > r1["epoch"], (r1, r2)
+            lease_release(r2["epoch"])
+        _with_db(go)
+
+    def l2_conflict_wait():
+        def go():
+            t = "l2-tab"
+            a = lease_acquire(t, run_id="l2-a", ttl=30)
+            assert a["ok"], a
+            b = lease_acquire(t, run_id="l2-b", ttl=30, wait=0)
+            assert b["ok"] is False, b
+            assert b["outcome"] == "LEASE_CONFLICT", b
+            assert b["owner_run_id"] == "l2-a", b
+            assert b["expires_at"] == a["expires_at"], b
+            # wait>0 still conflicts while the owner is live
+            t0 = time.time()
+            b2 = lease_acquire(t, run_id="l2-b", ttl=30, wait=0.4)
+            assert b2["ok"] is False and b2["outcome"] == "LEASE_CONFLICT", b2
+            assert time.time() - t0 >= 0.35, "wait not honoured"
+            lease_release(a["epoch"])
+            b3 = lease_acquire(t, run_id="l2-b", ttl=30, wait=1)
+            assert b3["ok"] is True, b3
+            lease_release(b3["epoch"])
+        _with_db(go)
+
+    def l3_ttl_expiry_takeover():
+        def go():
+            t = "l3-tab"
+            a = lease_acquire(t, run_id="l3-a", ttl=0.3)
+            assert a["ok"], a
+            time.sleep(0.5)
+            b = lease_acquire(t, run_id="l3-b", ttl=30, wait=0)
+            assert b["ok"] is True, b  # expired lease is not exclusive
+            assert b["epoch"] > a["epoch"], (a, b)
+            assert b["owner_run_id"] == "l3-b", b
+            lease_release(b["epoch"])
+        _with_db(go)
+
+    def l4_renew_and_lost():
+        def go():
+            t = "l4-tab"
+            a = lease_acquire(t, run_id="l4-a", ttl=30)
+            rn = lease_renew(a["epoch"], ttl=30)
+            assert rn["ok"] is True and rn["expires_at"] > time.time(), rn
+            lease_release(a["epoch"])
+            lost = lease_renew(a["epoch"], ttl=30)
+            assert lost["ok"] is False and lost["outcome"] == "LEASE_LOST", lost
+            # expired lease -> LEASE_LOST on renew
+            b = lease_acquire(t, run_id="l4-b", ttl=0.2)
+            time.sleep(0.4)
+            lost2 = lease_renew(b["epoch"], ttl=30)
+            assert lost2["ok"] is False and lost2["outcome"] == "LEASE_LOST", lost2
+            lease_gc()
+        _with_db(go)
+
+    def l5_gc_orphan_and_expired():
+        def go():
+            t = "l5-tab"
+            # a genuinely dead pid on this host -> orphan row. Windows reuses
+            # pids quickly, so verify deadness and fall back to an invalid pid.
+            dead_pid = None
+            try:
+                import subprocess
+                import sys as _sys
+
+                proc = subprocess.Popen(
+                    [_sys.executable, "-c", "pass"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                proc.wait(timeout=10)
+                if not _pid_alive(proc.pid):
+                    dead_pid = proc.pid
+            except Exception:
+                pass
+            if dead_pid is None:
+                dead_pid = 2147483647  # invalid pid -> certainly dead
+            host = socket.gethostname()
+            orphan = lease_acquire(
+                t, run_id="%s:%d:deadbeef" % (host, dead_pid), ttl=300
+            )
+            assert orphan["ok"], orphan
+            # an expired row from a live pid
+            exp = lease_acquire("l5-tab2", run_id="l5-live", ttl=0.15)
+            assert exp["ok"], exp
+            time.sleep(0.3)
+            gc = lease_gc()
+            assert gc["dropped"] >= 2, gc
+            assert lease_status()["count"] == 0, lease_status()
+            # orphan epoch is never honored: a fresh acquire succeeds
+            ok = lease_acquire(t, run_id="l5-new", ttl=30, wait=1)
+            assert ok["ok"] is True and ok["epoch"] != orphan["epoch"], (ok, orphan)
+            lease_release(ok["epoch"])
+        _with_db(go)
+
+    def l6_hold_context_manager():
+        def go():
+            t = "l6-tab"
+            with lease_hold(t, ttl=10, wait=1) as ep:
+                assert isinstance(ep, int) and ep >= 1, ep
+                # same-owner nested acquire shares the epoch (depth)
+                nested = lease_acquire(t, run_id=_run_id(), ttl=10, wait=0)
+                assert nested["ok"] and nested["epoch"] == ep, nested
+                # a different owner conflicts while the hold lives
+                other = lease_acquire(t, run_id="l6-other", ttl=10, wait=0)
+                assert other["ok"] is False
+                assert other["outcome"] == "LEASE_CONFLICT", other
+                lease_release(nested["epoch"])  # depth-- : hold survives
+            assert lease_status(t)["count"] == 0, lease_status(t)
+            # conflict path yields None
+            blocker = lease_acquire(t, run_id="l6-blocker", ttl=10)
+            assert blocker["ok"], blocker
+            try:
+                with lease_hold(t, ttl=10, wait=0) as ep2:
+                    assert ep2 is None, ep2
+            finally:
+                lease_release(blocker["epoch"])
+            assert lease_status(t)["count"] == 0
+        _with_db(go)
+
+    return {
+        "l1_lease_acquire_release": l1_acquire_release,
+        "l2_lease_conflict_wait": l2_conflict_wait,
+        "l3_lease_ttl_takeover": l3_ttl_expiry_takeover,
+        "l4_lease_renew_lost": l4_renew_and_lost,
+        "l5_lease_gc_orphan": l5_gc_orphan_and_expired,
+        "l6_lease_hold_ctx": l6_hold_context_manager,
+    }

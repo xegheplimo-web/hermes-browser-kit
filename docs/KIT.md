@@ -201,7 +201,74 @@ actions also announce via `recorder.observe(name, args, kwargs)`
 (click→`click_at_xy`, type→`fill_input`, press→`press_key`, waits→`wait`).
 Full contract: `.orchestrator/INTERFACES.md` §2.4.
 
-## 7. Troubleshooting
+## 7. Concurrency safety (M4-B, `BH_GUARD`)
+
+`bhkit 0.5.0` is single-agent. M4-B makes several cooperating agents safe
+against ONE Chrome — **feature-flagged**: `BH_GUARD=1` activates; unset/`0`
+is byte-for-byte the old behavior (no lease, no lock, same traces/results).
+
+### Leases (`bhkit.lease`, stdlib sqlite3, no service)
+
+Exclusive per-tab leases keyed `(browser_instance, target_id)`; store at
+`$HERMES_HOME/state/bhkit-lease.sqlite` (`BH_LEASE_DB` overrides for tests).
+
+```python
+from bhkit import lease
+with lease.lease_hold(tid, ttl=15, wait=0) as epoch:   # epoch None = conflict
+    ...                                                # multi-action critical section
+lease.lease_acquire(tid, run_id=None, ttl=15.0, wait=0.0)  # -> dict
+lease.lease_renew(epoch, ttl=15.0)     # {ok, expires_at} | {ok:False, outcome:"LEASE_LOST"}
+lease.lease_release(epoch)             # idempotent {ok, released}
+lease.lease_status(target_id=None)     # diagnostic listing
+lease.lease_gc()                       # drop expired + dead-pid orphans {dropped:n}
+```
+
+Conflict → `{ok: False, outcome: "LEASE_CONFLICT", owner_run_id, expires_at}`.
+`epoch` is a cooperative fencing token (monotonic int). TTL-based expiry, no
+heartbeat; expired ≠ exclusive. `run_id` defaults to env `BH_RUN_ID` else
+`host:pid:uuid8` (stable per process — required for same-owner depth sharing).
+
+### Guarded dispatch (`bhkit.action_guard`)
+
+When enabled, the mutating helpers — `click`, `click_text`, `type_into`,
+`upload`, `shadow_click`, `canvas_click` — route through ONE choke point
+`_dispatch_input(kind, fn)`: resolve target + capture document revision
+(`{loader_id, url, nav_count, history_length}`) → acquire lease → §6.4 pause
+(test-only) → pre-dispatch re-check → dispatch → post-dispatch re-check
+(`lease_renew` + target alive + revision unchanged) → release. Result dicts
+gain `"lease": {"epoch", "run_id"}`. `js()`/`cdp()` stay raw by design.
+
+Test-facing toggles: `action_guard.enable()` / `.disable()` /
+`.is_enabled()` (override the env in-process).
+
+Typed outcomes (`BhkitError` subclasses, `.outcome` string, FROZEN names):
+
+| exception | `.outcome` | meaning |
+|---|---|---|
+| `LeaseConflict` | `LEASE_CONFLICT` | tab lease held by a live owner |
+| `TargetDrift` | `TARGET_DRIFT` | target gone/replaced (`Target.getTargets`) |
+| `StaleObservation` | `STALE_OBSERVATION` | document revision moved observe→dispatch |
+| `FocusLost` | `FOCUS_LOST` | focus mutex unavailable in `focus_timeout` (5 s) |
+| `AmbiguousOutcome` | `AMBIGUOUS_OUTCOME` | post-dispatch coherence check failed — re-observe |
+
+### Focus mutex (§6.3)
+
+`<HERMES_HOME>/state/bhkit-focus.lock` via `msvcrt.locking` (Windows) /
+`fcntl.flock` (POSIX); `BH_FOCUS_LOCK` overrides the path,
+`BH_GUARD_FOCUS_TIMEOUT` the timeout. Held only for the duration of ONE
+focus-dependent action (real-input clicks + `type_into`); `upload` is excluded
+(`DOM.setFileInputFiles` needs no OS focus). Scope: serializes real input
+across this OS user's processes — coarse by design; measure, don't assume.
+
+### TOCTOU pause hook (§6.4 — TEST ONLY)
+
+`BH_GUARD_TEST_PAUSE_DIR=<dir>` makes the guard touch `<dir>/paused-<n>` and
+wait ≤10 s for `<dir>/go-<n>` between lease acquisition and the pre-dispatch
+re-check. Deterministic check-then-act window for the stress harness
+(`tests/stress_concurrency.py`) — inert when unset; never enable in
+production snippets.
+
+## 8. Troubleshooting
 
 - **Chrome must be running with DevTools on `127.0.0.1:9222`.** If snippets
   fail to connect, start (or restart) the shared debug Chrome with remote

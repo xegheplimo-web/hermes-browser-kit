@@ -158,6 +158,19 @@ def _url():
     return runtime._current_url()
 
 
+def _guarded_dispatch(kind, fn):
+    """Early-delegate into action_guard when the guard is enabled (§6.2/§6.7).
+
+    OFF (default): runs ``fn`` directly — zero behavior change. ON: routes
+    through ``action_guard._dispatch_input`` (lease + revision + focus mutex).
+    """
+    try:
+        from . import action_guard
+    except Exception:
+        return fn()
+    return action_guard.guarded(kind, fn)
+
+
 def _wait_value(condition, timeout, interval, message=None):
     """Poll condition until truthy; returns (value, polls). Untraced — shared
     by wait_until and by the verify phase inside click/type_into so each public
@@ -462,7 +475,20 @@ def click(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
     "point"?: {x,y}, "scan"?: {"used", "candidates"}} — point = the
     actually clicked point on every mouse-backed path (absent on js);
     scan is present only when the covered-center branch ran.
+    When the action guard is enabled (BH_GUARD=1 / action_guard.enable()) the
+    call routes through action_guard._dispatch_input and the result gains a
+    "lease" key; guard-OFF behavior is unchanged.
     """
+    return _guarded_dispatch(
+        "click",
+        lambda: _click_impl(
+            target, verify=verify, timeout=timeout,
+            attempts=attempts, settle=settle,
+        ),
+    )
+
+
+def _click_impl(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
     t0 = time.time()
     tries = max(1, int(attempts))
     last_err = None
@@ -530,7 +556,10 @@ def click(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
 
 def click_text(text, verify=None, **kw):
     """click({"text": text}, ...) — locate an interactive element by label."""
-    return click({"text": text}, verify=verify, **kw)
+    return _guarded_dispatch(
+        "click",
+        lambda: _click_impl({"text": text}, verify=verify, **kw),
+    )
 
 
 def type_into(target, text, verify=None, clear=True, submit=False, timeout=8.0):
@@ -541,7 +570,19 @@ def type_into(target, text, verify=None, clear=True, submit=False, timeout=8.0):
     appends at the caret. Default verify: element value (or innerText) equals
     `text` after typing — ends-with when appending. submit=True presses Enter
     after verify. Returns {"ok", "box", "url", "submitted"}.
+    Guard-enabled calls route through action_guard._dispatch_input.
     """
+    return _guarded_dispatch(
+        "type_into",
+        lambda: _type_into_impl(
+            target, text, verify=verify, clear=clear, submit=submit,
+            timeout=timeout,
+        ),
+    )
+
+
+def _type_into_impl(target, text, verify=None, clear=True, submit=False,
+                    timeout=8.0):
     t0 = time.time()
     text = "" if text is None else str(text)
     try:

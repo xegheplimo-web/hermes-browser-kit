@@ -150,6 +150,15 @@ class SiteHandler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
 
+    def _log_write(self, method, path, status, target=None):
+        """§6.5 server-side write oracle: one deterministic row per mutating
+        request on /api/records* and /api/upload (seq only, no timestamps)."""
+        try:
+            agent = self.headers.get("X-Agent-Id") or "?"
+            STORE.add_write(agent, method, path, target, status)
+        except Exception:
+            pass
+
     def _parse_json(self):
         raw = self._read_body()
         if not raw:
@@ -197,6 +206,9 @@ class SiteHandler(BaseHTTPRequestHandler):
             self._send_json(200, STORE.snapshot())
         elif path == "/__health":
             self._send_json(200, {"ok": True, "port": self.server.server_address[1]})
+        elif path == "/__writes":
+            ws = STORE.writes()
+            self._send_json(200, {"writes": ws, "count": len(ws)})
         elif path == "/api/records":
             q = qs.get("q", [None])[0]
             sort = qs.get("sort", [None])[0]
@@ -276,6 +288,9 @@ class SiteHandler(BaseHTTPRequestHandler):
                 self._send_json(422, {"errors": ["invalid JSON body"]})
                 return
             self._send_json(200, STORE.reset(body.get("seed", 1)))
+        elif path == "/__writes/clear":
+            STORE.clear_writes()
+            self._send_json(200, {"ok": True})
         elif path == "/upload":
             n = int(self.headers.get("Content-Length") or 0)
             self.rfile.read(n)
@@ -293,8 +308,10 @@ class SiteHandler(BaseHTTPRequestHandler):
                 rec = STORE.create(body.get("title"), body.get("amount"),
                                    body.get("status"))
             except ValidationError as e:
+                self._log_write("POST", "/api/records", 422, None)
                 self._send_json(422, {"errors": e.errors})
                 return
+            self._log_write("POST", "/api/records", 201, rec["id"])
             self._send_json(201, {"id": rec["id"], "record": rec})
         elif path == "/api/upload":
             ctype = self.headers.get("Content-Type") or ""
@@ -306,8 +323,11 @@ class SiteHandler(BaseHTTPRequestHandler):
                 name, data = "unnamed", f.encode("utf-8")
             else:
                 self._send_json(422, {"errors": ["multipart field 'file' is required"]})
+                self._log_write("POST", "/api/upload", 422, None)
                 return
-            self._send_json(201, STORE.add_upload(name, data))
+            up = STORE.add_upload(name, data)
+            self._log_write("POST", "/api/upload", 201, up.get("id"))
+            self._send_json(201, up)
         elif path == "/api/unlock":
             try:
                 body = self._parse_json()
@@ -341,11 +361,14 @@ class SiteHandler(BaseHTTPRequestHandler):
         try:
             rec = STORE.update(m.group(1), body)
         except RecordNotFound:
+            self._log_write("PATCH", urlparse(self.path).path, 404, m.group(1))
             self._send_json(404, {"error": "not found", "id": m.group(1)})
             return
         except ValidationError as e:
+            self._log_write("PATCH", urlparse(self.path).path, 422, m.group(1))
             self._send_json(422, {"errors": e.errors})
             return
+        self._log_write("PATCH", urlparse(self.path).path, 200, rec["id"])
         self._send_json(200, {"id": rec["id"], "record": rec})
 
     def do_DELETE(self):
@@ -353,9 +376,12 @@ class SiteHandler(BaseHTTPRequestHandler):
         if not m:
             self.send_error(404, "not found")
             return
+        path = urlparse(self.path).path
         if STORE.delete(m.group(1)):
+            self._log_write("DELETE", path, 200, m.group(1))
             self._send_json(200, {"deleted": True, "id": m.group(1)})
         else:
+            self._log_write("DELETE", path, 404, m.group(1))
             self._send_json(404, {"error": "not found", "id": m.group(1)})
 
 

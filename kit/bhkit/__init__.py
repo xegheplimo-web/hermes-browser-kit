@@ -71,7 +71,7 @@ def _load_m2_modules():
     """
     import importlib
     g = globals()
-    for name in ("observe", "intercept", "session"):
+    for name in ("observe", "intercept", "session", "lease", "action_guard"):
         try:
             mod = importlib.import_module("." + name, __name__)
         except ImportError:

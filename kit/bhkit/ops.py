@@ -29,6 +29,7 @@ from .core import (
     TargetNotFound,
     WaitTimeout,
     _eval,
+    _guarded_dispatch,
     _is_point,
     _mouse_click,
     _reactivate,
@@ -67,7 +68,15 @@ def upload(target, path, verify=None, timeout=8.0):
     inputs work — no visibility is required.
     verify=None → the input's files[0].name equals the file's basename.
     Returns {"ok", "files": [names], "url", "via": "objectId"}.
+    Guard-enabled calls route through action_guard._dispatch_input.
     """
+    return _guarded_dispatch(
+        "upload",
+        lambda: _upload_impl(target, path, verify=verify, timeout=timeout),
+    )
+
+
+def _upload_impl(target, path, verify=None, timeout=8.0):
     t0 = time.time()
     path = os.path.abspath(str(path))
     if not os.path.isfile(path):
@@ -446,7 +455,17 @@ def shadow_click(host_css, inner_css, verify=None, timeout=8.0):
     CDP pierce: resolve the inner node, scroll it into view, real-mouse click
     at its box center. `verify` (JS expr/callable, page context) is polled
     after the click. Returns {"ok", "via": "open"|"cdp", "url"}.
+    Guard-enabled calls route through action_guard._dispatch_input.
     """
+    return _guarded_dispatch(
+        "shadow_click",
+        lambda: _shadow_click_impl(
+            host_css, inner_css, verify=verify, timeout=timeout
+        ),
+    )
+
+
+def _shadow_click_impl(host_css, inner_css, verify=None, timeout=8.0):
     t0 = time.time()
     h = runtime.h()
     try:
@@ -490,7 +509,15 @@ def canvas_click(css, x=None, y=None, verify=None, timeout=8.0):
     (default: center), clamped inside the box. Real-mouse click.
     `verify` (JS expr/callable) is polled after the click.
     Returns {"ok", "box", "point", "url"}.
+    Guard-enabled calls route through action_guard._dispatch_input.
     """
+    return _guarded_dispatch(
+        "canvas_click",
+        lambda: _canvas_click_impl(css, x=x, y=y, verify=verify, timeout=timeout),
+    )
+
+
+def _canvas_click_impl(css, x=None, y=None, verify=None, timeout=8.0):
     t0 = time.time()
     spec = _spec(css)
     box = _rebox(spec)

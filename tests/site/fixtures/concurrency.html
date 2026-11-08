@@ -26,11 +26,22 @@ function concLog(line) {
   ul.appendChild(li);
 }
 
+/* §6.5: ?agent=<name> propagates as X-Agent-Id on API fetches (write oracle). */
+function agentHeaders() {
+  /* window.__agent_id (set per-action inside a lease_hold) wins over the
+     page-level ?agent= default — needed when several agents share ONE tab. */
+  var a = (typeof window.__agent_id === "string" && window.__agent_id) ||
+          new URLSearchParams(location.search).get("agent");
+  var h = { "Content-Type": "application/json" };
+  if (a) { h["X-Agent-Id"] = a; }
+  return h;
+}
+
 document.getElementById("conc-save").addEventListener("click", function () {
   var title = document.getElementById("conc-field").value || "conc";
   fetch("/api/records", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: agentHeaders(),
     body: JSON.stringify({ title: title, amount: 1, status: "active" })
   }).then(function (r) {
     if (!r.ok) { throw new Error("http " + r.status); }
