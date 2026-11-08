@@ -296,6 +296,8 @@
       "scope": [
         "kit/bhkit/lease.py",
         "kit/bhkit/action_guard.py",
+        "kit/bhkit/core.py",
+        "kit/bhkit/ops.py",
         "kit/bhkit/selftest.py",
         "kit/bhkit/__init__.py",
         "tests/**",
@@ -306,7 +308,7 @@
         "T-215",
         "T-220"
       ],
-      "notes": "deps satisfied (T-215 done + T-220 done, G4-0 locked). Freeze §6 (D-016) gồm hiệu chỉnh claude.ai round-1: doc-identity binding (loaderId+nav_count, re-check trước+sau dispatch), server write-log oracle (§6.5), TOCTOU pause hook tất định (§6.4), stress chạy Chrome riêng (headless, không đụng :9222), lease TTL+gc+instance-nonce, K-001 20-run. Seam B/C = một choke point _dispatch_input. Cấm: benchmark/, commit, :9222.",
+      "notes": "deps satisfied (T-215 done + T-220 done, G4-0 locked). Freeze §6 (D-016) gồm hiệu chỉnh claude.ai round-1: doc-identity binding (loaderId+nav_count, re-check trước+sau dispatch), server write-log oracle (§6.5), TOCTOU pause hook tất định (§6.4), stress chạy Chrome riêng (headless, không đụng :9222), lease TTL+gc+instance-nonce, K-001 20-run. Seam B/C = một choke point _dispatch_input. Cấm: benchmark/, commit, :9222. Scope += core.py/ops.py (guard wiring only, freeze amendment same day, pre-dispatch).",
       "card": "E:/hermes-browser-kit-worktrees/_prompts/T-216.md",
       "dispatch": "prepared 2026-11-09; lane devin swe-2-flash-max (D-034); freeze: INTERFACES §6 (D-016)"
     },

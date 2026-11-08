@@ -436,6 +436,9 @@ so M4-C's `safe_*` EXECUTE step reuses the SAME seam (no stacked wrappers). Per-
    unavailable: `{url, history.length}`. Exact source is implementation detail; semantics are frozen.
 2. acquire lease (auto, ttl 15 s, wait 0) → epoch. Conflict → `LeaseConflict`.
 3. re-check revision == captured (pre-dispatch). Mismatch → `StaleObservation` (nothing dispatched).
+   When `BH_GUARD_TEST_PAUSE_DIR` is set, the §6.4 pause runs after step 2 and this check runs
+   only AFTER the pause releases — a thief acting during the pause is therefore caught by the
+   SAME check production uses (deterministic, not sampled).
 4. dispatch the input.
 5. post-dispatch re-check: `lease_renew(epoch)` still ok AND revision unchanged → else
    `AmbiguousOutcome` (input landed but coherence is no longer provable; caller must re-observe).
@@ -499,7 +502,7 @@ stability pass for the K-001 scenario (serialised profile); if K-001 disappears 
 
 | Lane | Writes | Runs | Must not |
 |---|---|---|---|
-| T-216 (Devin) | `kit/bhkit/lease.py`, `kit/bhkit/action_guard.py`, `kit/bhkit/selftest.py`, `kit/bhkit/__init__.py`, `tests/**`, `docs/KIT.md` (lease/guard note), `agent_logs/T-216_result.json` | isolated Chrome (own port/profile) + site on 8813/8814 + harness venv | touch `benchmark/`, drive :9222, commit/push, write outside the worktree |
+| T-216 (Devin) | `kit/bhkit/lease.py`, `kit/bhkit/action_guard.py`, `kit/bhkit/core.py` + `kit/bhkit/ops.py` (guard wiring ONLY — early-delegation into `_dispatch_input` when `BH_GUARD=1`, no behavior change when OFF), `kit/bhkit/selftest.py`, `kit/bhkit/__init__.py`, `tests/**`, `docs/KIT.md` (lease/guard note), `agent_logs/T-216_result.json` | isolated Chrome (own port/profile) + site on 8813/8814 + harness venv | touch `benchmark/`, drive :9222, commit/push, write outside the worktree |
 
 Selftest extensions (globally-unique prefixes): `l_*` (lease; offline-testable with a temp
 `BH_LEASE_DB`), `g_*` (guard; live, uses data:/about:blank pages only).
