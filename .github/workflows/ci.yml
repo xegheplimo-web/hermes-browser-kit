@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: py_compile (kit + benchmark + tests)
+        run: >-
+          python -m py_compile
+          kit/bhkit/*.py benchmark/*.py benchmark/drivers/*.py benchmark/tests/*.py
+          tests/*.py tests/site/*.py
+
+      - name: Offline unit tests (stdlib unittest, no Chrome)
+        run: python -m unittest discover -s benchmark/tests -v
+
+      - name: Skill lock drift + control-plane JSON sanity
+        run: |
+          python scripts/verify-skill-lock.py
+          python -c "import json; json.load(open('.orchestrator/TASKS.json')); json.load(open('.orchestrator/skill-lock.json')); print('JSON OK')"
+
+      - name: shellcheck (errors only)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck >/dev/null
+          shellcheck --severity=error scripts/*.sh
