@@ -34,6 +34,17 @@
 <div id="form-err"></div>
 <div id="records"></div>
 <script>
+/* §6.5: ?agent=<name> propagates as X-Agent-Id on API fetches (write oracle). */
+function agentHeaders() {
+  /* window.__agent_id (set per-action inside a lease_hold) wins over the
+     page-level ?agent= default — needed when several agents share ONE tab. */
+  var a = (typeof window.__agent_id === "string" && window.__agent_id) ||
+          new URLSearchParams(location.search).get("agent");
+  var h = { "Content-Type": "application/json" };
+  if (a) { h["X-Agent-Id"] = a; }
+  return h;
+}
+
 var FIXTURE = new URLSearchParams(location.search).get("fixture");
 
 function renderInto(container, items) {
@@ -66,7 +77,7 @@ function renderInto(container, items) {
 }
 
 function renderRecords() {
-  return fetch("/api/records").then(function (r) { return r.json(); })
+  return fetch("/api/records", { headers: agentHeaders() }).then(function (r) { return r.json(); })
     .then(function (j) {
       var box = document.getElementById("records");
       if (box) { renderInto(box, j.items); }
@@ -83,7 +94,7 @@ document.getElementById("f-save").addEventListener("click", function () {
   };
   var url = id ? "/api/records/" + id : "/api/records";
   var method = id ? "PATCH" : "POST";
-  fetch(url, { method: method, headers: { "Content-Type": "application/json" },
+  fetch(url, { method: method, headers: agentHeaders(),
               body: JSON.stringify(payload) })
     .then(function (r) {
       return r.json().then(function (j) { return { status: r.status, body: j }; });
@@ -104,7 +115,7 @@ document.getElementById("records").addEventListener("click", function (e) {
   if (!t || !t.getAttribute) { return; }
   var id = t.getAttribute("data-record-id");
   if (t.classList.contains("rec-edit")) {
-    fetch("/api/records").then(function (r) { return r.json(); })
+    fetch("/api/records", { headers: agentHeaders() }).then(function (r) { return r.json(); })
       .then(function (j) {
         var rec = j.items.filter(function (x) { return x.id === id; })[0];
         if (!rec) { return; }
@@ -114,7 +125,7 @@ document.getElementById("records").addEventListener("click", function (e) {
         document.getElementById("f-status").value = rec.status;
       });
   } else if (t.classList.contains("rec-delete")) {
-    fetch("/api/records/" + id, { method: "DELETE" }).then(renderRecords);
+    fetch("/api/records/" + id, { method: "DELETE", headers: agentHeaders() }).then(renderRecords);
   }
 });
 
@@ -124,7 +135,7 @@ if (FIXTURE === "overlay") {
 
 if (FIXTURE === "stale-list") {
   setTimeout(function () {
-    fetch("/api/records").then(function (r) { return r.json(); })
+    fetch("/api/records", { headers: agentHeaders() }).then(function (r) { return r.json(); })
       .then(function (j) {
         var old = document.getElementById("records");
         var fresh = document.createElement("div");

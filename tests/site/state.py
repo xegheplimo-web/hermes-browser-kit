@@ -51,6 +51,7 @@ class Store:
         self._counters = {}
         self._flags = {}
         self._next_id = 1
+        self._writes = []
         self.reset(1)
 
     # ------------------------------------------------------------------ #
@@ -78,6 +79,7 @@ class Store:
                 "upload": 0,
             }
             self._flags = {"unlocked": False}
+            self._writes = []
             snap = self.snapshot()
             return {"ok": True, "seed": self._seed, "state_hash": snap["state_hash"]}
 
@@ -241,3 +243,29 @@ class Store:
         with self._lock:
             self._flags[name] = value
             return value
+
+    # ------------------------------------------------------------------ #
+    # write log (§6.5) — server-side oracle for wrong-target counting.
+    # Deterministic: seq only, no timestamps. NOT part of snapshot()/state_hash.
+    # ------------------------------------------------------------------ #
+    def add_write(self, agent, method, path, target, status):
+        with self._lock:
+            row = {
+                "seq": len(self._writes) + 1,
+                "agent": agent,
+                "method": method,
+                "path": path,
+                "target": target,
+                "status": status,
+            }
+            self._writes.append(row)
+            return dict(row)
+
+    def writes(self):
+        with self._lock:
+            return [dict(w) for w in self._writes]
+
+    def clear_writes(self):
+        with self._lock:
+            self._writes = []
+            return True

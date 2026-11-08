@@ -10,3 +10,6 @@ _scratch_ws/
 
 # benchmark output
 benchmark/results/
+
+# stress/selftest runtime evidence (T-216)
+tests/_out/
