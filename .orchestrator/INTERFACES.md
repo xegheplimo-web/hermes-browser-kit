@@ -387,6 +387,123 @@ contract T-220's `tasks.json` binds to — do not rename.
 | T-220 (OpenCode) | `benchmark/**` | stub driver + fake HTTP fixture only | touch `tests/site/`, `kit/`, Chrome, real ports |
 | Hermes | integration, baseline run | 8811/8812 + shared debug Chrome | — |
 
+## 6. M4-B concurrency safety contract (FROZEN — added 2026-11-09, D-016)
+
+Amends the M4 plan (D-013) with round-1 counter-analysis corrections: a lease is mutual
+exclusion among COOPERATING agents (those going through bhkit) only — it cannot stop the page
+itself (reload/redirect/pushState), the user, or non-bhkit clients. Correctness of a write
+therefore also rests on DOCUMENT-IDENTITY binding and post-dispatch re-checks. T-216 implements
+EXACTLY these surfaces. `js()`/`cdp()` stay raw (diagnostics path); a raw write while guarded is
+an external change ⇒ re-observe, never assume control.
+
+### 6.1 lease.py — exclusive per-tab leases (stdlib sqlite3, no service)
+
+Store: `<HERMES_HOME>/state/bhkit-lease.sqlite` (override env `BH_LEASE_DB` for tests). GLOBAL by
+design — agents run in different workspaces, but the arbitration point is the shared Chrome.
+
+    lease_acquire(target_id, run_id=None, ttl=15.0, wait=0.0) -> dict
+        ok: {ok: True, epoch, owner_run_id, expires_at}. Held by a live owner and wait exhausted:
+        {ok: False, outcome: "LEASE_CONFLICT", owner_run_id, expires_at}. run_id defaults to the
+        process run id: env BH_RUN_ID else f"{hostname}:{pid}:{uuid4().hex[:8]}" (stable per process).
+    lease_renew(epoch, ttl=15.0) -> dict     # {ok, expires_at}; {ok: False, outcome: "LEASE_LOST"} if expired/replaced
+    lease_release(epoch) -> dict             # idempotent; {ok: bool, released: bool}
+    lease_status(target_id=None) -> dict     # diagnostic listing
+    lease_gc() -> dict                       # drop expired leases + orphans of dead same-host pid; {dropped: n}
+    lease_hold(target_id, ttl=15.0, wait=0.0)  # context manager: acquire → yield epoch → release in finally
+
+- Key = `(browser_instance, target_id)`, where `target_id` = the browser TAB target (defaults to the
+  harness current tab; snippets on other tabs pass it explicitly). `browser_instance` = the UUID from
+  `GET http://<cdp>/json/version` `webSocketDebuggerUrl` (stable per Chrome process; a new Chrome
+  process = new instance ⇒ old leases are GC'd, never honored).
+- `epoch` = monotonically increasing INTEGER per (instance, target); it is a COOPERATIVE fencing
+  token (Chrome itself checks nothing): every guarded action re-verifies it before AND after
+  dispatch (§6.2). Expired lease ≠ exclusive.
+- Expiry is TTL-based; there is no heartbeat daemon. `lease_hold` spans a multi-action critical
+  section in ONE process run; per-action auto-leases are the default.
+
+### 6.2 action_guard.py — guarded dispatch with typed outcomes
+
+Module `kit/bhkit/action_guard.py`, active when env `BH_GUARD=1` (default OFF; 0.6.0 flag-on/off
+configs). When ON, every MUTATING helper (`click`, `click_text`, `type_into`, `upload`,
+`shadow_click`, `canvas_click`) routes through ONE choke point:
+
+    _dispatch_input(kind, fn, *, target_id, revision) -> result
+
+so M4-C's `safe_*` EXECUTE step reuses the SAME seam (no stacked wrappers). Per-action flow:
+1. resolve → target_id + capture `revision` = `{loader_id, url, nav_count}` for the target frame:
+   loader_id from `Page.getFrameTree`; nav_count = count of `Page.navigatedWithinDocument` events
+   for that frame drained since enable (SPA navigations). Best-effort fallback when CDP events are
+   unavailable: `{url, history.length}`. Exact source is implementation detail; semantics are frozen.
+2. acquire lease (auto, ttl 15 s, wait 0) → epoch. Conflict → `LeaseConflict`.
+3. re-check revision == captured (pre-dispatch). Mismatch → `StaleObservation` (nothing dispatched).
+4. dispatch the input.
+5. post-dispatch re-check: `lease_renew(epoch)` still ok AND revision unchanged → else
+   `AmbiguousOutcome` (input landed but coherence is no longer provable; caller must re-observe).
+6. release lease. Result gains additive `"lease": {"epoch": n, "run_id": ...}`.
+
+Typed errors — subclasses of `BhkitError`, each with `.outcome` string (names FROZEN):
+
+    LeaseConflict     → "LEASE_CONFLICT"     # could not acquire within `wait`
+    TargetDrift       → "TARGET_DRIFT"       # target_id gone/replaced (Target.getTargets truth)
+    StaleObservation  → "STALE_OBSERVATION"  # revision moved between observe and dispatch
+    FocusLost         → "FOCUS_LOST"         # focus mutex unavailable within focus_timeout
+    AmbiguousOutcome  → "AMBIGUOUS_OUTCOME"  # post-dispatch check failed
+
+Trace (§2.4 unchanged): guard failures still write exactly ONE line per action (ok=false,
+error=<outcome>). POSTCONDITION_FAILED / retry policy are M4-C, not here.
+
+### 6.3 Focus mutex (real-input only)
+
+`<HERMES_HOME>/state/bhkit-focus.lock` via stdlib `msvcrt.locking`, held for the duration of ONE
+focus-dependent action (coordinate/real-mouse click, activate) and NEVER across waits/LLM steps.
+Unavailable within `focus_timeout` (default 5 s) → `FocusLost` instead of a blind click. Scope is
+documented: it serializes real-input across this OS user's processes (coarse by design; measure
+p50/p95 of focused actions under 3 agents, don't assume).
+
+### 6.4 Test-only TOCTOU pause hook (deterministic races)
+
+Env `BH_GUARD_TEST_PAUSE_DIR=<dir>`: between step 3 and step 4 of §6.2 the guard touches
+`<dir>/paused-<n>` (n monotonic) and waits (bounded 10 s) for `<dir>/go-<n>` before dispatching.
+Inert when unset. This makes the check-then-act window DETERMINISTIC for the stress harness — a
+thief acts exactly during the pause, proving the guard's bounds instead of sampling them.
+
+### 6.5 Fixture server write log (schema 1, additive — amends §5.1)
+
+Server-side oracle for wrong-target counting (counting from the client is self-assessment):
+- Every mutating request (`POST/PATCH/DELETE /api/records`, `POST /api/upload`) appends one row:
+  `{"seq": n, "agent": <X-Agent-Id header | "?">, "method", "path", "target": <record/upload id|null>, "status": <http code>}`.
+  Deterministic: seq only, no timestamps.
+- `GET /__writes` → `{"writes": [...], "count": n}` · `POST /__writes/clear` → `{"ok": true}` ·
+  `POST /__reset` clears the log too.
+- Fixture pages `/concurrency` and `/forms` propagate `?agent=<name>` as the `X-Agent-Id` header
+  on their API fetches, so multi-process stress can attribute writes to an agent.
+
+### 6.6 Concurrency stress harness (`tests/stress_concurrency.py`, owner T-216)
+
+Gate G4-1 as a runnable test. Default: 3 sim agents × 100 writes on the SAME fixture tab +
+injected disturbances. Assertions counted from the SERVER write log (§6.5):
+- 0 wrong-target writes (each write attributed to the agent that owned the lease at that moment);
+- every conflict is a typed outcome (no silent drop, no blind retry);
+- crash/restart recovery: kill an agent mid-hold → TTL/`lease_gc` → successor acquires; 100%;
+- tab theft mid-action → typed outcome, never a wrong-target write.
+Deterministic races via §6.4 + benchmark `inject{tab_steal}`. The harness launches its OWN
+isolated Chrome (`--headless=new --remote-debugging-port=<free> --user-data-dir=<tmp>`); it NEVER
+uses the production :9222 and never the contract ports (§5.1's lane shorthand `SITE_PORT=8813
+PARTNER_PORT=8814` == the real mechanism `tests/site/server.py --port 8813 --partner-port 8814`).
+Exit 0 = all assertions hold + printed table. Includes a 20-consecutive-run
+stability pass for the K-001 scenario (serialised profile); if K-001 disappears under
+`--disable-background-timer-throttling --disable-renderer-backgrounding`, record THAT as its fix
+(lease is not K-001's cure) and propose a KNOWN_ISSUES update to Hermes.
+
+### 6.7 Lane ownership (M4-B)
+
+| Lane | Writes | Runs | Must not |
+|---|---|---|---|
+| T-216 (Devin) | `kit/bhkit/lease.py`, `kit/bhkit/action_guard.py`, `kit/bhkit/selftest.py`, `kit/bhkit/__init__.py`, `tests/**`, `docs/KIT.md` (lease/guard note), `agent_logs/T-216_result.json` | isolated Chrome (own port/profile) + site on 8813/8814 + harness venv | touch `benchmark/`, drive :9222, commit/push, write outside the worktree |
+
+Selftest extensions (globally-unique prefixes): `l_*` (lease; offline-testable with a temp
+`BH_LEASE_DB`), `g_*` (guard; live, uses data:/about:blank pages only).
+
 ## Freeze record
 
 - 2026-10-11 — §1, §2 (exceptions/API/trace), §3, §4 frozen by Hermes (Round 0, M0) BEFORE worktree
@@ -402,3 +519,8 @@ contract T-220's `tasks.json` binds to — do not rename.
 - 2026-10-17 — §5 (M4-A benchmark contract: fixture API §5.1, harness schema §5.2, lane ownership
   §5.3) frozen by Hermes BEFORE M4-A worktrees (D-013); T-215 implements §5.1 only, T-220
   implements §5.2 only. No lane touches `kit/` or drives Chrome :9222 this wave.
+- 2026-11-09 — §6 (M4-B concurrency safety: lease §6.1, guard §6.2, focus mutex §6.3, TOCTOU
+  pause hook §6.4, write log §6.5, stress harness §6.6, lane ownership §6.7) frozen by Hermes
+  BEFORE the T-216 worktree (D-016), incorporating the claude.ai round-1 corrections (document
+  identity, post-dispatch re-check, server-side oracle counting, deterministic races). T-216
+  implements EXACTLY these surfaces.

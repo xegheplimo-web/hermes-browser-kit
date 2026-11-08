@@ -1,7 +1,7 @@
 {
   "meta": {
     "project": "hermes-browser-kit",
-    "updated": "2026-10-17",
+    "updated": "2026-11-09",
     "milestone": "M4",
     "worktrees_root": "E:/hermes-browser-kit-worktrees",
     "prompts_root": "E:/hermes-browser-kit-worktrees/_prompts",
@@ -291,20 +291,24 @@
     {
       "id": "T-216",
       "title": "M4-B: lease.py + action_guard.py + focus mutex + concurrency stress harness",
-      "agent": "tbd",
-      "status": "queued",
+      "agent": "devin",
+      "status": "ready",
       "scope": [
         "kit/bhkit/lease.py",
         "kit/bhkit/action_guard.py",
         "kit/bhkit/selftest.py",
+        "kit/bhkit/__init__.py",
         "tests/**",
+        "docs/KIT.md",
         "agent_logs/T-216_result.json"
       ],
       "deps": [
         "T-215",
         "T-220"
       ],
-      "notes": "deps satisfied: T-215 done + T-220 done (G4-0 locked). Ready to dispatch."
+      "notes": "deps satisfied (T-215 done + T-220 done, G4-0 locked). Freeze §6 (D-016) gồm hiệu chỉnh claude.ai round-1: doc-identity binding (loaderId+nav_count, re-check trước+sau dispatch), server write-log oracle (§6.5), TOCTOU pause hook tất định (§6.4), stress chạy Chrome riêng (headless, không đụng :9222), lease TTL+gc+instance-nonce, K-001 20-run. Seam B/C = một choke point _dispatch_input. Cấm: benchmark/, commit, :9222.",
+      "card": "E:/hermes-browser-kit-worktrees/_prompts/T-216.md",
+      "dispatch": "prepared 2026-11-09; lane devin swe-2-flash-max (D-034); freeze: INTERFACES §6 (D-016)"
     },
     {
       "id": "T-217",
@@ -321,7 +325,8 @@
       ],
       "deps": [
         "T-216"
-      ]
+      ],
+      "notes": "Chờ T-216. GATE G4-2: benchmark phải thêm task đối kháng (overlay muộn, reload giữa action, mạng chậm, concurrent) TRƯỚC khi dùng làm gate cho C; 'regression ×2' không đủ cho code concurrency (D-016)."
     },
     {
       "id": "T-218",
@@ -338,7 +343,8 @@
       ],
       "deps": [
         "T-217"
-      ]
+      ],
+      "notes": "HOÃN khỏi M4 (D-016): DOM-first 72/72 — chưa có dữ liệu DOM fail; coordinate+DPI là nguồn wrong-target mới. Quyết lại sau C dựa trên số liệu sự cố + K-001."
     },
     {
       "id": "T-219",
@@ -353,8 +359,19 @@
         "skill: browser-control"
       ],
       "deps": [
-        "T-218"
-      ]
+        "T-217"
+      ],
+      "notes": "Atomic deploy shim (current.json) + probe + canary/rollback phải xong TRƯỚC khi bật guard live — version skew = rủi ro #1 (D-016); không chờ T-218 (D hoãn). Release 0.6.0 sau C."
+    },
+    {
+      "id": "T-221",
+      "title": "CI offline (py_compile + unittest + shellcheck + skill-lock) — không cần Chrome",
+      "agent": "hermes",
+      "status": "in_progress",
+      "scope": [
+        ".github/workflows/ci.yml"
+      ],
+      "notes": "claude.ai round-1: runner GitHub có Chrome sẵn — CI offline làm ngay; CI headless-benchmark (windows-latest, coi chừng quota phút repo private) là follow-up riêng."
     }
   ],
   "backlog": [

@@ -210,3 +210,47 @@ Khóa bản canonical vào repo để drift giữa skill và kit bị phát hi�
 **Verify:** `SKILL LOCK OK — 17 file(s) verified, no drift`; blob sha == installed sha.
 
 **Hoàn tác:** `git revert` + xoá `.orchestrator/skill-lock.json`.
+
+## D-016 (2026-11-09) — M4-B freeze với hiệu chỉnh phản biện claude.ai (vòng 1) + CI offline + E-pull-forward
+
+**Yêu cầu:** Sếp — "thống kê hiện trạng, phân tích chi tiết hermes-browser-kit, claude.ai cùng
+phân tích phản biện phát triển tốt nhất" (tự chủ quyết định).
+
+**Bối cảnh:** T-216 (M4-B: lease + action_guard + focus mutex + stress) deps thỏa từ 2026-10-17
+nhưng chưa dispatch. Vòng phản biện claude.ai (chat `7df4e7f3-8808-4cad-a6de-feba8b4a6db9`)
+bác bỏ 4 điểm trong đề xuất của Hermes và chuẩn hóa lại thiết kế:
+
+1. **Lease ≠ ổn định target.** Lease chỉ loại trừ lẫn nhau giữa agent hợp tác (đi qua bhkit);
+   trang (reload/302/pushState), user, hay client ngoài vẫn đổi target. → Freeze bổ sung: bind
+   document identity (`loaderId` + nav counter khi SPA) và re-check TRƯỚC + SAU dispatch; đếm
+   wrong-target bằng oracle phía SERVER (write-log fixture §6.5), không phải client tự chấm.
+2. **Fencing chỉ là cooperative.** Chrome không kiểm token → check-then-act vẫn có cửa sổ TOCTOU
+   → thêm pause hook tất định (§6.4) để stress chứng minh đúng biên, thay vì sample.
+3. **Gate "0/300 write" thống kê yếu** (cận trên ~1% ở 95%) → dùng race tất định + oracle log.
+4. **Rủi ro #1 = version skew:** process còn nạp bhkit 0.5.0 không xin lease → "ảo giác an toàn"
+   khi chuyển giao. → Phần atomic deploy + probe + rollback của E phải xong TRƯỚC khi bật guard
+   live (ghi chú vào T-219; điều kiện của B go-live, không chỉ của release).
+5. **CI:** tiền đề "runner GitHub không có Chrome" SAI (Ubuntu/Windows runner đều có Chrome sẵn)
+   → CI offline (py_compile + unittest + shellcheck + skill-lock) làm NGAY (T-221, Hermes);
+   CI headless-benchmark (windows-latest) là follow-up riêng, để sau.
+6. **M4-D (vision) hoãn:** DOM-first đạt 72/72, chưa có dữ liệu DOM fail; coordinate click + DPI
+   là nguồn wrong-target MỚI, đi ngược "Reliable". → Bỏ D khỏi M4; release 0.6.0 sau C; quyết
+   lại D dựa trên số liệu sự cố + K-001.
+
+**Quyết định:**
+1. Freeze `INTERFACES.md` **§6** (M4-B contract) đúng các hiệu chỉnh trên; T-216 implement đúng
+   bề mặt đó; seam B/C = một choke point `_dispatch_input` (C tái dùng, không chồng wrapper).
+2. Dispatch **T-216** qua Devin CLI (lane `swe-2-flash-max`, D-034) — worktree
+   `E:/hermes-browser-kit-worktrees/T-216`.
+3. Thêm **T-221** CI offline (Hermes) — chạy ngay cùng lượt.
+4. T-219 ghi rõ atomic-deploy/probe/rollback là điều kiện tiên quyết của B go-live.
+5. Benchmark: cần thêm task đối kháng (overlay muộn, reload giữa action, mạng chậm, concurrent)
+   TRƯỚC khi dùng làm gate G4-2 cho C — ghi chú vào T-217; "regression ×2" không đủ cho code
+   concurrency, stress dùng N lần có jitter + race tất định.
+6. Browser-lane cho autopilot (phía orchestrator): chỉ mở khi đủ B + C + E-rollback + diễn tập
+   restore; chốt 3 điều kiện thành quyết định riêng trước.
+
+**Verify khi T-216 về:** stress harness exit 0 (0 wrong-target theo SERVER log, typed outcomes,
+recovery 100%) + selftest `l_*`/`g_*` + regression 9/9 ×2 (Hermes chạy) + K-001 20-run record.
+
+**Hoàn tác:** revert freeze commit; bỏ worktree; TASKS.json quay lại queued.
