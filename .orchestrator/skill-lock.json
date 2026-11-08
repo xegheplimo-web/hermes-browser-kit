@@ -1,0 +1,95 @@
+{
+  "repo": "hermes-browser-kit",
+  "skill": "browser-control",
+  "source": "web\\browser-control",
+  "locked_on": "2026-11-08",
+  "total_files": 17,
+  "total_bytes": 141023,
+  "files": [
+    {
+      "path": "SKILL.md",
+      "bytes": 10420,
+      "sha256": "e2c7540e6fb90ce2c35ebe79e4c552e2cabd37afc471659fce225a5b5cd35a2c"
+    },
+    {
+      "path": "references/bhkit.md",
+      "bytes": 14482,
+      "sha256": "4b307b0ede23199b9b1d65f569a2034dbd43a9d5eef0e2b5cea053d457668faa"
+    },
+    {
+      "path": "references/case-recipes.md",
+      "bytes": 20646,
+      "sha256": "e1e441e76f2dd97f3ea01b4f1fba37057e62e247a441560b815d1bc12682cdb5"
+    },
+    {
+      "path": "references/cdp-capability-map.md",
+      "bytes": 4078,
+      "sha256": "f7c18308a7eed830827d34a45ab2f0c0994bccf46fcb8f3991bf917ff34ec96d"
+    },
+    {
+      "path": "references/chatgpt-web-composer.md",
+      "bytes": 13250,
+      "sha256": "9527b7c303377936c84ce72c969b48cf15a4dee340906e1c45d9d1d5643be9ba"
+    },
+    {
+      "path": "references/gcp-console-automation.md",
+      "bytes": 6204,
+      "sha256": "2f5e0d9e9a6e9b06931357e6a39324fb5e612ce24555df12eb41c8b987269c8e"
+    },
+    {
+      "path": "references/gmail-bulk-delete-and-contention.md",
+      "bytes": 6598,
+      "sha256": "c25415b594390c95d0c15d0ee1ed33889624ed2a5737eac3e25084bf04aef163"
+    },
+    {
+      "path": "references/known-facts.md",
+      "bytes": 1940,
+      "sha256": "d307005d23b73bd6b20b2cea0bd07f334e737b01b77b39e8951bc36b65f2d64a"
+    },
+    {
+      "path": "references/pitfalls.md",
+      "bytes": 36419,
+      "sha256": "187c256556a77f7eae4222fb00b23c1b8d0dc42660060b75c37d2b9850f5f765"
+    },
+    {
+      "path": "references/streaming-anti-cdp.md",
+      "bytes": 1832,
+      "sha256": "98a5855898dd0f56add518a2d9969fcb449c759761b6a735833547e39569b48c"
+    },
+    {
+      "path": "references/uia-fallback.md",
+      "bytes": 5225,
+      "sha256": "eb4dd3e7f4325875d3cccf8cac2e6cea6bffb76fa721980f7e1420c535b8fecd"
+    },
+    {
+      "path": "scripts/chrome_windows.ps1",
+      "bytes": 2182,
+      "sha256": "41b3e585e2e78feeea17a6412e986fb387937fd09cf6865f51e641130dc1dc46"
+    },
+    {
+      "path": "scripts/screencap.ps1",
+      "bytes": 854,
+      "sha256": "6e6c45642b1451c556a3ea776e5d01b4e4ca50117a2af754a9c56ddd4213beb0"
+    },
+    {
+      "path": "scripts/selfcheck.ps1",
+      "bytes": 2312,
+      "sha256": "ef8600d1c61d41943edbad62dc85c49f50d53e7ced368a013481f75f40abe6b5"
+    },
+    {
+      "path": "scripts/semantic-snapshot.js",
+      "bytes": 4168,
+      "sha256": "e384094ae6c65eccd6cb41e431feff8707d58a04ff4da898d87fe673b23f6733"
+    },
+    {
+      "path": "scripts/send_input.ps1",
+      "bytes": 3599,
+      "sha256": "7e8b73d81011c4f05f4a4343c80ad72bf2631f78fd3e4eb877959388d93c3838"
+    },
+    {
+      "path": "scripts/uia_action.ps1",
+      "bytes": 6814,
+      "sha256": "19bc024ea64258b6c08467686fed0fcc6203684e494b0be68f100ba483f2bfa2"
+    }
+  ]
+}
