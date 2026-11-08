@@ -292,7 +292,7 @@
       "id": "T-216",
       "title": "M4-B: lease.py + action_guard.py + focus mutex + concurrency stress harness",
       "agent": "devin",
-      "status": "ready",
+      "status": "dispatched",
       "scope": [
         "kit/bhkit/lease.py",
         "kit/bhkit/action_guard.py",
@@ -310,7 +310,7 @@
       ],
       "notes": "deps satisfied (T-215 done + T-220 done, G4-0 locked). Freeze §6 (D-016) gồm hiệu chỉnh claude.ai round-1: doc-identity binding (loaderId+nav_count, re-check trước+sau dispatch), server write-log oracle (§6.5), TOCTOU pause hook tất định (§6.4), stress chạy Chrome riêng (headless, không đụng :9222), lease TTL+gc+instance-nonce, K-001 20-run. Seam B/C = một choke point _dispatch_input. Cấm: benchmark/, commit, :9222. Scope += core.py/ops.py (guard wiring only, freeze amendment same day, pre-dispatch).",
       "card": "E:/hermes-browser-kit-worktrees/_prompts/T-216.md",
-      "dispatch": "prepared 2026-11-09; lane devin swe-2-flash-max (D-034); freeze: INTERFACES §6 (D-016)"
+      "dispatch": "2026-11-09 04:04 +07 — devin swe-2-flash-max; launcher proc_6cd6db07db7f (pid 13360); timeout 5400; log E:/hermes-browser-kit-worktrees/_logs/T-216-20261109-040427-518905600.log; card _prompts/T-216.md; freeze INTERFACES §6 / D-016"
     },
     {
       "id": "T-217",
