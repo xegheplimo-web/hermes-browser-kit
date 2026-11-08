@@ -34,7 +34,7 @@ jobs:
 
       - name: Skill lock drift + control-plane JSON sanity
         run: |
-          python scripts/verify-skill-lock.py
+          python scripts/verify-skill-lock.py --repo
           python -c "import json; json.load(open('.orchestrator/TASKS.json')); json.load(open('.orchestrator/skill-lock.json')); print('JSON OK')"
 
       - name: shellcheck (errors only)
