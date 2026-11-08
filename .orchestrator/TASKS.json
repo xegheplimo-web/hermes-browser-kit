@@ -369,11 +369,12 @@
       "id": "T-221",
       "title": "CI offline (py_compile + unittest + shellcheck + skill-lock) — không cần Chrome",
       "agent": "hermes",
-      "status": "in_progress",
+      "status": "done",
       "scope": [
         ".github/workflows/ci.yml"
       ],
-      "notes": "claude.ai round-1: runner GitHub có Chrome sẵn — CI offline làm ngay; CI headless-benchmark (windows-latest, coi chừng quota phút repo private) là follow-up riêng."
+      "notes": "claude.ai round-1: runner GitHub có Chrome sẵn — CI offline làm ngay; CI headless-benchmark (windows-latest, coi chừng quota phút repo private) là follow-up riêng. Bonus: found+fixed verify-skill-lock.py windows-only paths (source separators) — repo mode now cross-platform.",
+      "result": "CI offline GREEN — run 42523621985 (27s, ubuntu): py_compile + 19 unittest + skill-lock(--repo) + shellcheck; 2nd run after --repo fix"
     }
   ],
   "backlog": [
