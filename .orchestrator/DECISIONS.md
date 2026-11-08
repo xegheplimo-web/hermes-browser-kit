@@ -194,3 +194,19 @@ One entry per binding decision. Newest at the bottom. Frozen interfaces/names ch
   build on 8813/8814 during verification.
 - **Regression:** `bash scripts/regression.sh` **9/9 PASS** on the merged tree
   (`verify_site`, `verify_bhkit_site 27/27`, observe, pin).
+
+## D-015 (2026-11-08) — Khóa skill browser-control vào kit (SKILL.LOCK)
+
+**Yêu cầu:** Sếp — "khóa các skill hoàn chỉnh vào hermes-orchestrator / hermes-browser-kit".
+
+**Vì sao:** kit sở hữu skill `browser-control` (mọi release bhkit đều cập nhật skill này:
+v1.6.0 / v1.8.0 / v2.3.0) nhưng file skill nằm ngoài git (`%LOCALAPPDATA%\hermes\skills`).
+Khóa bản canonical vào repo để drift giữa skill và kit bị phát hiện, và để restore được.
+
+**Cách làm:** `skills/web/browser-control/` (17 file, 141,023 B — body + references + scripts)
++ `.orchestrator/skill-lock.json` (sha256 từng file) + `scripts/verify-skill-lock.py`.
+`.gitattributes`: `skills/** -text` để blob giữ đúng bytes (tránh drift giả khi restore).
+
+**Verify:** `SKILL LOCK OK — 17 file(s) verified, no drift`; blob sha == installed sha.
+
+**Hoàn tác:** `git revert` + xoá `.orchestrator/skill-lock.json`.
