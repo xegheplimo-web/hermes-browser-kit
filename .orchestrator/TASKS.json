@@ -356,7 +356,7 @@
       "id": "T-219a",
       "title": "M4-E1: atomic deploy mechanism (current.json + releases + manifest + probe + registry + version-pin + kill-switch) — TRUOC M4-C",
       "agent": "devin",
-      "status": "queued",
+      "status": "done",
       "scope": [
         "scripts/install-bhkit.ps1",
         "bootstrap/**",
@@ -371,7 +371,8 @@
       "deps": [
         "T-216"
       ],
-      "notes": "D-017: lam TRUOC C. Production lib = 0.5.0, KHONG co lease/guard → deploy mechanism phai co truoc khi B go-live (version skew = rui ro #1, D-016). Gom: shim doc current.json tro den lib/bhkit-releases/<version>/; manifest dung lai SKILL.LOCK (khong dem __pycache__); probe.py chay bang dung interpreter agent dung (facts.json); registry (pid/version/release_dir/heartbeat trong lease DB); version-pin per action trong _dispatch_input; kill-switch flag nam NGOAI releases/ (write-ahead audit); VERSION_SKEW khi chuoi action doi version. Windows: os.replace(current.json) PermissionError → writer retry + reader REFUSE (khong fallback im lang) + release dir read-only; giu >=2 release, KHONG GC release con pid song. Cam: :9222, benchmark/, khong canary, khong ghi ngoai worktree."
+      "notes": "D-017: lam TRUOC C. Production lib = 0.5.0, KHONG co lease/guard → deploy mechanism phai co truoc khi B go-live (version skew = rui ro #1, D-016). Gom: shim doc current.json tro den lib/bhkit-releases/<version>/; manifest dung lai SKILL.LOCK (khong dem __pycache__); probe.py chay bang dung interpreter agent dung (facts.json); registry (pid/version/release_dir/heartbeat trong lease DB); version-pin per action trong _dispatch_input; kill-switch flag nam NGOAI releases/ (write-ahead audit); VERSION_SKEW khi chuoi action doi version. Windows: os.replace(current.json) PermissionError → writer retry + reader REFUSE (khong fallback im lang) + release dir read-only; giu >=2 release, KHONG GC release con pid song. Cam: :9222, benchmark/, khong canary, khong ghi ngoai worktree.",
+      "note_done": "done 2026-11-09 (commit 45ec2da, merge d1ea65a): 29/29 test_deploy, 43/43 selftest, regression 9/9. Deviation: probe evidence run touched the real lease DB (additive v2 + empty registry); lib/ untouched."
     },
     {
       "id": "T-219b",
