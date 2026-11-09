@@ -8,7 +8,7 @@
 
 | ID | Test / gate | Why quarantined | Exit criterion |
 |---|---|---|---|
-| K-002 | _(:9222 shared-profile contention)_ | K-001's exit criterion was met on an ISOLATED headless Chrome (20/20 under both flag sets, T-216 S6) — the ORIGINAL condition (:9222 shared with other agents) was never re-measured after 0.5.0 | 20 consecutive green runs against :9222 with 2+ concurrent bhkit agents; if it flakes, record the flag set that fixes it and propose a K-001-style closure |
+| K-002 | _(:9222 shared-profile contention)_ | K-001's exit criterion was met on an ISOLATED headless Chrome (20/20 under both flag sets, T-216 S6) — the ORIGINAL condition (:9222 shared with other agents) was never re-measured after 0.5.0. **2026-11-09 evidence:** 33 live `browser_harness` daemons were found holding CDP sockets to ONE :9222 (accumulated across repeated regression/e2e runs — daemons are per-name and never reaped); with that population the suite flaked (STEP 3 `verify_observe`, or STEP 6 `verify_site`/STEP 7 E2E, differently each run), and after `Stop-Process` on all daemons the SAME trees went 9/9 twice (worktree `45ec2da`, main `d1ea65a`). Chrome also exited unattended twice in the same window (S-001 only covers ":9222 not running" for the port test, not a mid-suite death). | 20 consecutive green runs against :9222 with 2+ concurrent bhkit agents; if it flakes, record the flag set that fixes it and propose a K-001-style closure |
 
 ## Accepted debt
 
