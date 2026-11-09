@@ -254,3 +254,69 @@ bác bỏ 4 điểm trong đề xuất của Hermes và chuẩn hóa lại thi�
 recovery 100%) + selftest `l_*`/`g_*` + regression 9/9 ×2 (Hermes chạy) + K-001 20-run record.
 
 **Hoàn tác:** revert freeze commit; bỏ worktree; TASKS.json quay lại queued.
+
+## D-017 (2026-11-09) - Tach T-219: deploy mechanism (219a) TRUOC M4-C (219b)
+
+**Yeu cau:** Sep - "phan tich xong cho devin cli code" (sau vong phan bien claude.ai #3).
+
+**Boi canh:** Do live: production lib `%LOCALAPPDATA%\hermes\lib\bhkit\` = **0.5.0**, KHONG co
+`lease.py`/`action_guard.py` (diff -rq voi kit: core.py/ops.py/selftest.py khac) → M4-B (T-216)
+da merge nhung **CHUA go-live**. Claude.ai vong 3 xac nhan: "B co the chua co mat o production";
+"C→E sai thu tu"; xep E sau C = B nam im suot thoi gian lam C.
+
+**Quyet dinh:**
+1. Tach T-219 thanh **T-219a** (atomic deploy mechanism: shim, `current.json`,
+   `lib/bhkit-releases/<version>/`, manifest dung lai SKILL.LOCK, `probe.py`, registry,
+   version-pin per action + kill-switch trong `_dispatch_input`) va **T-219b** (release 0.6.0).
+   **219a lam TRUOC C.**
+2. Dispatch **T-219a** qua Devin CLI ngay (lane `swe-2-max`), worktree rieng.
+3. KHONG canary (mot may vai agent → canary = "deploy roi probe").
+4. Regression ghi chu hermeticity: chay 9/9 PASS tren may ranh (~44s); mot lan chay FAIL 6/9 khi
+   co browser_exec song song → KHONG chay regression voi lane trinh duyet khac dang chay.
+
+## D-018 (2026-11-09) - Gate cho M4-C: oracle lam grader + task "client signal lies"
+
+**Boi canh:** Claude.ai vong 3: "Oracle lam grader" chua du; benchmark 24 task KHONG co task nao
+bai dong hanh vi da co trong fixture (`#btn-toast`: click bao ok roi ~300ms hien toast loi;
+`/api/flaky`, `/api/slow`, `/api/gated` 401).
+
+**Quyet dinh:**
+1. Gate C = oracle lam grader (khong dung nhan "page hien thanh cong") + **ma tran nham lan**
+   (false-OK=0, false-FAIL=0, UNVERIFIED reported) + **holdout task doi khang** + task
+   **"client signal lies"** (optimistic UI, HTTP 200 + error body, server no-commit, polling
+   URL collision).
+2. CI benchmark headless tren Windows la dieu kien cua C.
+3. Spec holdout dat o cho card C khong thay.
+
+## D-019 (2026-11-09) - Drain 0.5.0 -> deploy B duoi dang 0.6.0-rc1
+
+**Boi canh:** Production = 0.5.0, khong co lease/guard. Version skew la rui ro #1 (D-016). Ban cu
+khong check per-action → "ao giac an toan" khi chuyen giao.
+
+**Quyet dinh:**
+1. Sau khi 219a xong + drill rollback PASS: **drain 0.5.0 → deploy B (lease+action_guard) duoi
+   dang `0.6.0-rc1`** qua duong ong atomic deploy da chung minh.
+2. Tu thoi diem do production moi co lease. Truoc do, khong bao gio bao "an toan".
+3. Giu >= 2 release; KHONG GC release con pid song.
+
+## D-020 (2026-11-09) - Graph-gate fail-closed + mutation test
+
+**Boi canh:** Do live: `postprocess` da chay (flows 61→75) nhung duong MCP `build_or_update_graph`
+van de cache cu (orchestrator D-001). Em chi chay postprocess thu cong = sua trieu chung.
+
+**Quyet dinh:**
+1. Gate: flow cache HEAD != HEAD that → **STALE** (fail-closed), khong chi "canh bao".
+2. **Mutation test**: sua mot file trong flow, do lai → flow phai doi; hoan nguyen.
+3. Chi dung 1 chieu: co flow → phai test; **0 flow KHONG phai bang chung**.
+4. Freeze scan "0 def/class bi xoa" qua yeu → dung `ast` so chu ky + contract test INTERFACES §6.
+
+## D-021 (2026-11-09) - Do lai K-002 tren HEAD + dong nhiem restore drill
+
+**Boi canh:** K-002 (:9222 contention) chua do lai sau 0.5.0; Claude.ai: "do re, khong chiem lane
+Devin" → lam song song.
+
+**Quyet dinh:**
+1. Do K-002 **tren HEAD** (da co B): p50/p95 lenh CDP, so event roi, loi attach khi N client →
+   chot phan bo port/profile (prod / lane / test-Devin moi cai mot instance).
+2. Restore drill len **P0** cua orchestrator (D-043(c)), lam song song voi T-219a.
+3. Placeholder D-001 trong KNOWN_ISSUES: dien hoac xoa; LICENSE bo khoi danh sach.

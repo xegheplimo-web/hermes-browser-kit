@@ -353,21 +353,41 @@
       "notes": "HOÃN khỏi M4 (D-016): DOM-first 72/72 — chưa có dữ liệu DOM fail; coordinate+DPI là nguồn wrong-target mới. Quyết lại sau C dựa trên số liệu sự cố + K-001. | Claude round-2: defer confirmed — no DOM-fail data yet; revisit after C + K-002."
     },
     {
-      "id": "T-219",
-      "title": "M4-E: release 0.6.0 — atomic deploy shim (current.json) + probe.py + manifest + canary/rollback + regression 9/9 x2",
-      "agent": "hermes",
+      "id": "T-219a",
+      "title": "M4-E1: atomic deploy mechanism (current.json + releases + manifest + probe + registry + version-pin + kill-switch) — TRUOC M4-C",
+      "agent": "devin",
       "status": "queued",
       "scope": [
         "scripts/install-bhkit.ps1",
         "bootstrap/**",
         "kit/bhkit/probe.py",
+        "kit/bhkit/action_guard.py",
+        "kit/bhkit/lease.py",
+        "kit/bhkit/runtime.py",
+        "docs/KIT.md",
+        "agent_logs/T-219a_result.json"
+      ],
+      "deps": [
+        "T-216"
+      ],
+      "notes": "D-017: lam TRUOC C. Production lib = 0.5.0, KHONG co lease/guard → deploy mechanism phai co truoc khi B go-live (version skew = rui ro #1, D-016). Gom: shim doc current.json tro den lib/bhkit-releases/<version>/; manifest dung lai SKILL.LOCK (khong dem __pycache__); probe.py chay bang dung interpreter agent dung (facts.json); registry (pid/version/release_dir/heartbeat trong lease DB); version-pin per action trong _dispatch_input; kill-switch flag nam NGOAI releases/ (write-ahead audit); VERSION_SKEW khi chuoi action doi version. Windows: os.replace(current.json) PermissionError → writer retry + reader REFUSE (khong fallback im lang) + release dir read-only; giu >=2 release, KHONG GC release con pid song. Cam: :9222, benchmark/, khong canary, khong ghi ngoai worktree."
+    },
+    {
+      "id": "T-219b",
+      "title": "M4-E2: release 0.6.0 qua duong ong atomic deploy + regression 9/9 x2",
+      "agent": "hermes",
+      "status": "queued",
+      "scope": [
+        "scripts/install-bhkit.ps1",
+        "bootstrap/**",
         "docs/KIT.md",
         "skill: browser-control"
       ],
       "deps": [
-        "T-217"
+        "T-217",
+        "T-219a"
       ],
-      "notes": "Atomic deploy shim (current.json) + probe + canary/rollback phải xong TRƯỚC khi bật guard live — version skew = rủi ro #1 (D-016); không chờ T-218 (D hoãn). Release 0.6.0 sau C."
+      "notes": "D-017/D-019: sau khi 219a xong + drill rollback PASS → drain 0.5.0 → deploy B (lease+action_guard) duoi dang 0.6.0-rc1 qua duong ong atomic deploy. Release 0.6.0 chi sau khi gate C (D-018) dat."
     },
     {
       "id": "T-221",
@@ -391,4 +411,3 @@
       ]
     }
   ]
-}
