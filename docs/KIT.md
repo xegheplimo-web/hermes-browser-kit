@@ -268,6 +268,80 @@ re-check. Deterministic check-then-act window for the stress harness
 (`tests/stress_concurrency.py`) — inert when unset; never enable in
 production snippets.
 
+## 7b. Atomic deployment (M4-E1)
+
+The flat `lib\bhkit\` file copy is replaced by a pointer + versioned releases:
+
+```
+<lib>\                        # %LOCALAPPDATA%\hermes\lib
+  bhkit\
+    __init__.py               # SHIM: reads current.json, imports the release
+    current.json              # {"version","release_dir","flipped_at"} — atomic pointer
+  bhkit-releases\
+    <version>\                # e.g. 0.6.0-rc1
+      bhkit\*.py              # the real package files
+      manifest.json           # {"version","files":[{path,sha256}]} — SKILL.LOCK style
+<HERMES_HOME>\state\          # outside releases/ — survives every flip
+  bhkit-lease.sqlite          # leases + registry (PRAGMA user_version >= 2)
+  bhkit-killswitch.flag       # kill-switch: EXISTS = tripped
+  bhkit-killswitch-audit.jsonl
+```
+
+**current.json contract.** `release_dir` may be absolute or relative to the
+pointer's directory. The shim reads it on every `import bhkit`; missing or
+invalid → `ImportError` — no silent fallback to any release dir. A release dir
+is **read-only after the flip**: deploy a new version, never patch in place
+(the manifest hashes would no longer match).
+
+**Deploy.** `scripts\install-bhkit.ps1` builds
+`bhkit-releases\<version>\` + manifest, stages a candidate pointer, probes the
+candidate, writes the shim, then flips `current.json` atomically
+(`File.Replace`/`File.Move`, bounded backoff on Windows reader locks — if it
+still fails, it FAILS and does not flip). A post-flip probe of the active
+release runs too; on failure the pointer/shim are rolled back. `-FlipTo
+<version>` re-points at an existing release (rollback deploy). Keep ≥2
+releases (`-KeepReleases`); GC consults the registry first — a release with a
+live registered pid is never deleted. A legacy flat `bhkit\` install is
+archived into `bhkit-releases\` before the first flip. `-ReleasesDir` /
+`-CurrentFile` / `-Version` / `-PythonExe` redirect everything for tests.
+
+**Probe** (`bhkit.probe`, stdlib only — runs as `python -m bhkit.probe` or
+`python kit\bhkit\probe.py`). Exit 0 = release safe to activate; non-zero on
+the FIRST failure: pointer parses + release dir exists → manifest hashes →
+`__version__` == pointer version → lease DB writable + `user_version` >= 2 →
+registry round-trip (own pid registers, lists, deregisters) → kill-switch path
+readable (absent flag = not tripped, NOT an error). `--release-dir` +
+`--current` validate a CANDIDATE before it is live; never write to production
+paths when testing candidates.
+
+**Version pin.** Every guarded action pins the release version it was
+dispatched from; `_dispatch_input` compares it with the active pointer first
+(dev-tree imports are no-ops — `BH_LIB_DIR`/`BH_CURRENT` opt a dev process
+into a deploy context). Mismatch / missing / invalid `current.json` → typed
+outcome `VERSION_SKEW`, zero side effects. An agent still running the old
+release after a flip is refused — that is the point (D-016: no "false
+safety").
+
+**Kill-switch.** Also inside `_dispatch_input`, checked BEFORE the version
+pin: `<HERMES_HOME>\state\bhkit-killswitch.flag` (`BH_KILL_SWITCH`
+overrides) — file EXISTS = tripped → `KILL_SWITCH`, zero side effects, and a
+write-ahead audit line `{ts,pid,version,action,outcome}` is appended to
+`bhkit-killswitch-audit.jsonl` (`BH_KILL_AUDIT` overrides) BEFORE the
+refusal returns. `touch` the flag to stop new actions machine-wide; delete it
+to resume. Both checks are no-ops under `BH_GUARD=0`.
+
+**Registry** (lease DB, additive `user_version=2` migration — old DBs keep
+working). Table keyed by pid: `{pid,version,release_dir,heartbeat,
+started_at}`. `lease_acquire` registers, `lease_renew` heartbeats,
+`lease_release` deregisters when the process holds no live leases; dead pids
+are reaped on read. `lease.registry_snapshot()` for diagnostics; CLI for the
+deployer (no package import needed):
+
+```
+python kit\bhkit\lease.py --db <db> registry-snapshot
+python kit\bhkit\lease.py --db <db> release-in-use <release_dir>   # exit 0 = live pid
+```
+
 ## 8. Troubleshooting
 
 - **Chrome must be running with DevTools on `127.0.0.1:9222`.** If snippets

@@ -9,6 +9,9 @@ When ON, every MUTATING helper (``click``, ``click_text``, ``type_into``,
     _dispatch_input(kind, fn, *, target_id=None, revision=None) -> result
 
 Per-action flow (§6.2):
+  0. deploy safety (T-219a): kill-switch flag → ``KillSwitch`` (+ write-ahead
+     audit line), version pin vs current.json → ``VersionSkew``. Zero side
+     effects on refusal — before any resolve/lease/JS work.
   1. resolve target_id (harness current tab by default) + capture ``revision``
      = ``{loader_id, url, nav_count, history_length}`` for the target frame —
      document-identity binding. loader_id/url come from ``Page.getFrameTree``;
@@ -25,10 +28,10 @@ Per-action flow (§6.2):
      unchanged → else ``AmbiguousOutcome`` (input may have landed; re-observe).
   6. release lease; result gains ``"lease": {"epoch", "run_id"}``.
 
-Typed errors (§6.2, FROZEN names) — subclasses of ``BhkitError`` with a
-class-level ``.outcome`` string. ``js()``/``cdp()`` stay raw: a raw write while
-guarded is an external change → caught by the revision re-checks, never
-assumed safe.
+Typed errors (§6.2, FROZEN names; ``VersionSkew`` + ``KillSwitch`` are the
+T-219a additive amendment) — subclasses of ``BhkitError`` with a class-level
+``.outcome`` string. ``js()``/``cdp()`` stay raw: a raw write while guarded
+is an external change → caught by the revision re-checks, never assumed safe.
 
 Trace (§2.4 unchanged): exactly ONE line per action. Guard failures BEFORE
 dispatch write ``ok=false, error=<outcome>``; a failure inside ``fn`` is
@@ -71,6 +74,19 @@ class FocusLost(BhkitError):
 class AmbiguousOutcome(BhkitError):
     """Post-dispatch coherence check failed; caller must re-observe."""
     outcome = "AMBIGUOUS_OUTCOME"
+
+
+class VersionSkew(BhkitError):
+    """Deploy version pin: action dispatched from a release that is no
+    longer the active one (current.json flipped mid-run). T-219a additive
+    amendment to the §6.2 outcome set."""
+    outcome = "VERSION_SKEW"
+
+
+class KillSwitch(BhkitError):
+    """Deploy kill-switch flag is set — new actions refuse immediately.
+    T-219a additive amendment to the §6.2 outcome set."""
+    outcome = "KILL_SWITCH"
 
 
 # --- activation ----------------------------------------------------------------
@@ -178,6 +194,103 @@ def focus_lock(timeout=None):
             os.close(fd)
         except Exception:
             pass
+
+
+# --- deploy safety: kill-switch + version pin (T-219a) --------------------------
+# Both run at the TOP of _dispatch_input, before any resolve/lease/JS work —
+# a refusal produces ZERO side effects (no lease row, no registry row, no
+# dispatch, exactly one ok=false trace line, and for the kill-switch one
+# write-ahead audit line). Both are inert when the guard is disabled
+# (``guarded()`` never reaches the choke point) and their own machinery must
+# never crash the caller: unreadable state degrades to the typed outcome,
+# never a bare exception.
+
+
+def _kill_flag_path():
+    override = os.environ.get("BH_KILL_SWITCH")
+    if override:
+        return runtime._winpath(override)
+    return os.path.join(
+        lease._hermes_home(), "state", "bhkit-killswitch.flag")
+
+
+def _kill_audit_path():
+    override = os.environ.get("BH_KILL_AUDIT")
+    if override:
+        return runtime._winpath(override)
+    return os.path.join(
+        lease._hermes_home(), "state", "bhkit-killswitch-audit.jsonl")
+
+
+def _audit_kill_switch(kind, flag):
+    """Write-ahead audit line for a kill-switch refusal.
+
+    Appends one JSON line {ts, pid, version, action, flag, outcome} to the
+    audit path (outside any release dir, flushed+fsync'd) BEFORE the refusal
+    propagates. Never raises — an audit failure must not break the refusal.
+    """
+    try:
+        line = {
+            "ts": time.time(),
+            "pid": os.getpid(),
+            "version": runtime.release_info().get("version"),
+            "action": str(kind),
+            "flag": flag,
+            "outcome": KillSwitch.outcome,
+        }
+        path = _kill_audit_path()
+        directory = os.path.dirname(os.path.abspath(path))
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        with open(path, "a", encoding="utf-8", errors="replace") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception:
+        pass
+
+
+def _kill_switch_tripped(flag):
+    """Flag file exists -> tripped. ABSENT means not tripped (missing flag is
+    normal operation); a check that cannot even run fails CLOSED — a kill
+    switch must err on the side of stopping."""
+    try:
+        return os.path.exists(flag)
+    except Exception:
+        return True
+
+
+def _version_pin_check():
+    """Raise VersionSkew unless this process's release == the active release.
+
+    ``active_release()`` is None outside a deploy context (dev tree, no
+    BH_CURRENT/BH_LIB_DIR) — the pin is a no-op there. An unreadable
+    current.json in a deploy context fails closed.
+    """
+    act = runtime.active_release()
+    if act is None:
+        return
+    if act.get("missing") or act.get("invalid"):
+        raise VersionSkew(
+            "version pin: %s unreadable (%s) — refusing to act on an "
+            "unknown deploy state"
+            % (act.get("path"), act.get("error") or "missing"))
+    mine = runtime.release_info().get("version")
+    if mine is None or str(mine) != str(act.get("version")):
+        raise VersionSkew(
+            "version pin: action dispatched from release %r but the active "
+            "release is %r — re-import bhkit and retry"
+            % (mine, act.get("version")))
+
+
+def _pre_dispatch_safety(kind):
+    """T-219a checks, in order: kill-switch (operator stop wins), version pin."""
+    flag = _kill_flag_path()
+    if _kill_switch_tripped(flag):
+        _audit_kill_switch(kind, flag)
+        raise KillSwitch(
+            "kill-switch flag set: %s — action refused" % flag)
+    _version_pin_check()
 
 
 # --- TOCTOU pause hook (§6.4, test-only) ----------------------------------------
@@ -305,6 +418,14 @@ def _dispatch_input(kind, fn, *, target_id=None, revision=None):
     the guard (callers gate on ``is_enabled()`` / ``guarded()``).
     """
     t0 = time.time()
+    # 0. deploy safety (T-219a): kill-switch + version pin. Runs BEFORE any
+    # resolve/lease/JS work so a refusal has zero side effects; typed errors
+    # still write the one ok=false trace line.
+    try:
+        _pre_dispatch_safety(kind)
+    except (KillSwitch, VersionSkew) as e:
+        _trace_guard_fail(kind, None, t0, e)
+        raise
     # 1. resolve → target_id + document revision (observe phase, pre-lease)
     try:
         if target_id is None:
@@ -406,6 +527,8 @@ __all__ = [
     "StaleObservation",
     "FocusLost",
     "AmbiguousOutcome",
+    "VersionSkew",
+    "KillSwitch",
     "enable",
     "disable",
     "is_enabled",
