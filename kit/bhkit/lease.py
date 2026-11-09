@@ -30,6 +30,11 @@ import uuid
 
 _LEASE_TTL = 15.0
 
+# DB schema version tracked in ``PRAGMA user_version`` (additive migrations
+# only): 1 = leases + lease_epochs (T-216 baseline; old DBs report 0 and are
+# migrated forward), 2 = + registry (T-219a deploy registry).
+SCHEMA_VERSION = 2
+
 
 def _hermes_home():
     raw = os.environ.get("HERMES_HOME")
@@ -114,6 +119,14 @@ _SCHEMA = (
     " PRIMARY KEY (instance, target_id));"
     "CREATE TABLE IF NOT EXISTS lease_epochs("
     " id INTEGER PRIMARY KEY AUTOINCREMENT);"
+    # Deploy registry (T-219a): one row per live process using a release, so
+    # the deployer can refuse to GC a release dir that still has live pids.
+    "CREATE TABLE IF NOT EXISTS registry("
+    " pid INTEGER PRIMARY KEY,"
+    " version TEXT,"
+    " release_dir TEXT,"
+    " heartbeat REAL NOT NULL,"
+    " started_at REAL NOT NULL);"
 )
 
 
@@ -127,10 +140,192 @@ def _connect():
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA busy_timeout=10000")
         con.executescript(_SCHEMA)
+        # Additive schema migration: old installs (user_version 0) gain the
+        # registry table via the IF NOT EXISTS DDL above, then the version
+        # stamp catches up. Never lowers an existing (newer) stamp.
+        row = con.execute("PRAGMA user_version").fetchone()
+        if row is not None and int(row[0]) < SCHEMA_VERSION:
+            con.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
+            con.commit()
     except Exception:
         con.close()
         raise
     return con
+
+
+# --- deploy registry (T-219a) -------------------------------------------------
+# Keyed by pid: {pid, version, release_dir, heartbeat, started_at}. Register on
+# lease acquire, refresh heartbeat on renew, deregister on release when the pid
+# holds no remaining live lease. The deployer consults ``release_in_use`` so a
+# release dir with live pids is never GC'd (D-019).
+
+
+def _self_release():
+    """``(version, release_dir)`` this process is running from — best effort.
+
+    In a package context the values come from ``runtime.release_info()`` (the
+    imported bhkit's own version + release dir when it lives in a deploy
+    layout). Standalone (`python lease.py` / spec-loaded) falls back to env
+    overrides ``BH_VERSION`` / ``BH_RELEASE_DIR``; either may stay None —
+    registry rows tolerate nulls, ``release_in_use`` just won't match them.
+    """
+    ver = rel = None
+    try:
+        from . import runtime  # package context only
+        info = runtime.release_info()
+        ver, rel = info.get("version"), info.get("release_dir")
+    except Exception:
+        pass
+    if ver is None:
+        ver = os.environ.get("BH_VERSION")
+    if rel is None:
+        rel = os.environ.get("BH_RELEASE_DIR")
+    return ver, rel
+
+
+def registry_register(version=None, release_dir=None, pid=None):
+    """Upsert this pid's registry row (called from ``lease_acquire``).
+
+    ``heartbeat`` refreshes every call; ``started_at`` keeps the first
+    registration time. ``{ok, pid, version, release_dir}``.
+    """
+    pid = os.getpid() if pid is None else int(pid)
+    if version is None or release_dir is None:
+        ver, rel = _self_release()
+        if version is None:
+            version = ver
+        if release_dir is None:
+            release_dir = rel
+    now = time.time()
+    con = _connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute(
+            "INSERT INTO registry(pid,version,release_dir,heartbeat,started_at)"
+            " VALUES(?,?,?,?,?)"
+            " ON CONFLICT(pid) DO UPDATE SET"
+            " version=COALESCE(excluded.version, registry.version),"
+            " release_dir=COALESCE(excluded.release_dir,"
+            " registry.release_dir),"
+            " heartbeat=excluded.heartbeat",
+            (pid, version, release_dir, now, now),
+        )
+        con.commit()
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        con.close()
+    return {"ok": True, "pid": pid, "version": version,
+            "release_dir": release_dir, "heartbeat": now}
+
+
+def registry_heartbeat(pid=None):
+    """Touch this pid's heartbeat (called from ``lease_renew``)."""
+    pid = os.getpid() if pid is None else int(pid)
+    now = time.time()
+    con = _connect()
+    try:
+        con.execute(
+            "UPDATE registry SET heartbeat=? WHERE pid=?", (now, pid)
+        )
+        con.commit()
+    finally:
+        con.close()
+    return {"ok": True, "pid": pid, "heartbeat": now}
+
+
+def registry_deregister(pid=None):
+    """Drop this pid's registry row. Idempotent — ``{ok, removed}``."""
+    pid = os.getpid() if pid is None else int(pid)
+    con = _connect()
+    try:
+        cur = con.execute("DELETE FROM registry WHERE pid=?", (pid,))
+        con.commit()
+        removed = cur.rowcount > 0
+    finally:
+        con.close()
+    return {"ok": True, "removed": removed}
+
+
+def _registry_release_if_idle(con, pid):
+    """Inside a release txn: drop the pid's registry row when it owns no
+    remaining live lease; else just refresh the heartbeat."""
+    now = time.time()
+    rid = os.environ.get("BH_RUN_ID")
+    host_pid = "%s:%d:%%" % (socket.gethostname(), pid)
+    row = con.execute(
+        "SELECT COUNT(*) FROM leases WHERE expires_at>?"
+        " AND (owner_run_id LIKE ?" + (" OR owner_run_id=?" if rid else "") + ")",
+        (now, host_pid) + ((rid,) if rid else ()),
+    ).fetchone()
+    if row is None or int(row[0]) == 0:
+        con.execute("DELETE FROM registry WHERE pid=?", (pid,))
+    else:
+        con.execute(
+            "UPDATE registry SET heartbeat=? WHERE pid=?", (now, pid)
+        )
+
+
+def registry_snapshot():
+    """Read-only registry listing: ``{registry: [...], count: n}``.
+
+    Each row gains ``age`` (s since heartbeat) and ``alive`` (pid liveness,
+    best-effort same-host check — the deployer's "still live per the
+    registry" signal).
+    """
+    now = time.time()
+    con = _connect()
+    try:
+        rows = con.execute(
+            "SELECT pid,version,release_dir,heartbeat,started_at"
+            " FROM registry ORDER BY pid"
+        ).fetchall()
+    finally:
+        con.close()
+    reg = [
+        {
+            "pid": r[0],
+            "version": r[1],
+            "release_dir": r[2],
+            "heartbeat": r[3],
+            "started_at": r[4],
+            "age": round(now - r[3], 3),
+            "alive": _pid_alive(r[0]),
+        }
+        for r in rows
+    ]
+    return {"registry": reg, "count": len(reg)}
+
+
+def release_in_use(release_dir):
+    """Is ``release_dir`` still used by a live pid per the registry?
+
+    ``{in_use, pids, release_dir}`` — a row counts only when its recorded
+    ``release_dir`` resolves to this directory AND the pid is still alive.
+    Dead-pid rows never block GC (crash without deregister stays safe).
+    """
+    target = os.path.normpath(os.path.abspath(str(release_dir)))
+    con = _connect()
+    try:
+        rows = con.execute(
+            "SELECT pid,release_dir FROM registry"
+        ).fetchall()
+    finally:
+        con.close()
+    live = []
+    for pid, rel in rows:
+        if not rel:
+            continue
+        if os.path.normpath(os.path.abspath(rel)) != target:
+            continue
+        if _pid_alive(pid):
+            live.append(pid)
+    return {"in_use": bool(live), "pids": sorted(live),
+            "release_dir": str(release_dir)}
 
 
 def _acquire_once(instance, target_id, run_id, ttl):
@@ -207,6 +402,14 @@ def lease_acquire(target_id, run_id=None, ttl=15.0, wait=0.0):
     ``host:pid:uuid8``). ``wait`` seconds of retry before reporting conflict.
     """
     run_id = run_id or _run_id()
+    # T-219a registry: a process acquiring a lease is running a release —
+    # register BEFORE the attempt so a contender waiting in the retry loop
+    # still counts as a live pid for deploy GC. Registration failures must
+    # never block the lease path.
+    try:
+        registry_register()
+    except Exception:
+        pass
     instance = _browser_instance()
     deadline = time.time() + max(0.0, float(wait))
     while True:
@@ -232,6 +435,10 @@ def lease_renew(epoch, ttl=15.0):
             return {"ok": False, "outcome": "LEASE_LOST"}
         con.execute(
             "UPDATE leases SET expires_at=? WHERE epoch=?", (expires, int(epoch))
+        )
+        con.execute(
+            "UPDATE registry SET heartbeat=? WHERE pid=?",
+            (time.time(), os.getpid()),
         )
         con.commit()
         return {"ok": True, "expires_at": expires}
@@ -268,6 +475,7 @@ def lease_release(epoch):
             con.commit()
             return {"ok": True, "released": False}
         con.execute("DELETE FROM leases WHERE epoch=?", (int(epoch),))
+        _registry_release_if_idle(con, os.getpid())
         con.commit()
         return {"ok": True, "released": True}
     except Exception:
@@ -559,6 +767,44 @@ def selftest_cases():
             assert lease_status(t)["count"] == 0
         _with_db(go)
 
+    def l7_registry_lifecycle():
+        def go():
+            t = "l7-tab"
+            # acquire registers the pid; renew refreshes heartbeat; release
+            # deregisters when no live lease remains.
+            assert registry_snapshot()["count"] == 0
+            a = lease_acquire(t, run_id=None, ttl=30)
+            assert a["ok"], a
+            snap = registry_snapshot()
+            assert snap["count"] == 1, snap
+            row = snap["registry"][0]
+            assert row["pid"] == os.getpid(), row
+            assert row["alive"] is True, row
+            hb0 = row["heartbeat"]
+            time.sleep(0.02)
+            lease_renew(a["epoch"], ttl=30)
+            snap2 = registry_snapshot()
+            assert snap2["registry"][0]["heartbeat"] > hb0, snap2
+            rel = lease_release(a["epoch"])
+            assert rel["released"] is True, rel
+            assert registry_snapshot()["count"] == 0, registry_snapshot()
+            # release_in_use: a live registered pid blocks, a dead one doesn't
+            registry_register(version="9.9.9-test", release_dir="X:\\nope")
+            snap3 = registry_snapshot()
+            assert snap3["registry"][0]["version"] == "9.9.9-test", snap3
+            res = release_in_use("X:\\nope")
+            assert res["in_use"] is True and res["pids"] == [os.getpid()], res
+            registry_deregister()
+            assert release_in_use("X:\\nope")["in_use"] is False
+            # schema stamp migrated
+            con = _connect()
+            try:
+                uv = con.execute("PRAGMA user_version").fetchone()[0]
+            finally:
+                con.close()
+            assert int(uv) >= SCHEMA_VERSION, uv
+        _with_db(go)
+
     return {
         "l1_lease_acquire_release": l1_acquire_release,
         "l2_lease_conflict_wait": l2_conflict_wait,
@@ -566,4 +812,43 @@ def selftest_cases():
         "l4_lease_renew_lost": l4_renew_and_lost,
         "l5_lease_gc_orphan": l5_gc_orphan_and_expired,
         "l6_lease_hold_ctx": l6_hold_context_manager,
+        "l7_registry_lifecycle": l7_registry_lifecycle,
     }
+
+
+def _main(argv=None):
+    """Standalone CLI — ``python path/to/lease.py <cmd>`` (installer-side).
+
+    lease.py has no relative imports precisely so it can run outside the
+    package (the deployer cannot ``import bhkit`` mid-flip — the shim may be
+    pointing at a release that does not exist yet).
+    """
+    import argparse
+    import sys
+
+    ap = argparse.ArgumentParser(prog="bhkit.lease")
+    ap.add_argument("--db", default=None,
+                    help="lease DB path (else BH_LEASE_DB / HERMES_HOME)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("registry-snapshot",
+                   help="print the deploy registry as JSON")
+    riu = sub.add_parser(
+        "release-in-use",
+        help="exit 0 when <release_dir> has a live registered pid, else 1")
+    riu.add_argument("release_dir")
+    args = ap.parse_args(argv)
+    if args.db:
+        os.environ["BH_LEASE_DB"] = args.db
+    if args.cmd == "registry-snapshot":
+        print(json.dumps(registry_snapshot(), indent=1, sort_keys=True))
+        return 0
+    if args.cmd == "release-in-use":
+        res = release_in_use(args.release_dir)
+        print(json.dumps(res, sort_keys=True))
+        return 0 if res["in_use"] else 1
+    return 2
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    _sys.exit(_main())

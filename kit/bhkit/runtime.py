@@ -93,3 +93,112 @@ def recorder_notify(name, args=(), kwargs=None):
             recorder.observe(name, args, kwargs or {})
     except Exception:
         pass
+
+
+# --- deploy awareness (T-219a: release dirs + current.json + version pin) ------
+#
+# Deploy layout under <lib> (default %LOCALAPPDATA%\hermes\lib):
+#   <lib>/bhkit/__init__.py            shim — resolves the active release
+#   <lib>/bhkit/current.json           {"version", "release_dir"} — atomic flip
+#   <lib>/bhkit-releases/<version>/    release dir: bhkit/ pkg + manifest.json
+# A release dir is READ-ONLY after the flip. current.json lives OUTSIDE the
+# release dirs so flipping it never mutates running code.
+
+
+def _package():
+    """The imported ``bhkit`` module object, or None (never imports)."""
+    import sys
+    return sys.modules.get("bhkit")
+
+
+def release_info():
+    """Which release THIS process imported: ``{version, release_dir|None}``.
+
+    ``release_dir`` is set only when the package physically lives in a
+    release dir (a ``manifest.json`` sits beside ``bhkit/``) — dev-tree
+    imports (``kit/bhkit``) report None. Fixed at import time, so it is
+    cached permanently: a mid-process flip changes the ACTIVE release, not
+    the code already loaded here.
+    """
+    info = getattr(release_info, "_cache", None)
+    if info is not None:
+        return info
+    ver = rel = None
+    try:
+        pkg = _package()
+        ver = getattr(pkg, "__version__", None)
+        paths = list(getattr(pkg, "__path__", []) or [])
+        if paths:
+            cand = os.path.dirname(os.path.abspath(paths[0]))
+            if os.path.isfile(os.path.join(cand, "manifest.json")):
+                rel = cand
+    except Exception:
+        pass
+    info = {"version": ver, "release_dir": rel}
+    release_info._cache = info
+    return info
+
+
+def current_json_path():
+    """Path of the current.json that governs this process, or None.
+
+    ``BH_CURRENT`` env always wins (tests / exotic layouts). When bhkit was
+    imported from a release dir, the pointer is derived from the package's
+    own location — a dev-tree import deliberately does NOT read the real
+    production current.json (a lane process must not pin itself against a
+    deploy it is not part of). ``BH_LIB_DIR`` opts a dev process into a
+    deploy context explicitly.
+    """
+    override = os.environ.get("BH_CURRENT")
+    if override:
+        return _winpath(override)
+    rel = release_info().get("release_dir")
+    if rel:
+        # <lib>/bhkit-releases/<v> -> <lib>/bhkit/current.json
+        lib = os.path.dirname(os.path.dirname(rel))
+        return os.path.join(lib, "bhkit", "current.json")
+    lib = os.environ.get("BH_LIB_DIR")
+    if lib:
+        return os.path.join(_winpath(lib), "bhkit", "current.json")
+    return None
+
+
+_CURRENT_CACHE = {}
+
+
+def active_release():
+    """The release current.json currently points at, or None when this
+    process has no deploy context (dev tree, no overrides).
+
+    Returns a dict: ``{version, release_dir, path}`` on success,
+    ``{"missing"|"invalid": True, "path", ...}`` on unreadable input.
+    Parsed results are cached by (mtime, size) so a mid-process flip is
+    picked up on the next call while unchanged files cost one stat.
+    """
+    path = current_json_path()
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        _CURRENT_CACHE.pop(path, None)
+        return {"missing": True, "path": path}
+    cached = _CURRENT_CACHE.get(path)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or not data.get("version") \
+                or not data.get("release_dir"):
+            raise ValueError("missing version/release_dir keys")
+        res = {
+            "version": str(data["version"]),
+            "release_dir": data["release_dir"],
+            "path": path,
+        }
+    except Exception as e:
+        res = {"invalid": True, "path": path, "error": str(e)[:200]}
+    _CURRENT_CACHE[path] = (key, res)
+    return res
