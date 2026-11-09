@@ -401,6 +401,69 @@
       ],
       "notes": "claude.ai round-1: runner GitHub có Chrome sẵn — CI offline làm ngay; CI headless-benchmark (windows-latest, coi chừng quota phút repo private) là follow-up riêng. Bonus: found+fixed verify-skill-lock.py windows-only paths (source separators) — repo mode now cross-platform.",
       "result": "CI offline GREEN — run 42523621985 (27s, ubuntu): py_compile + 19 unittest + skill-lock(--repo) + shellcheck; 2nd run after --repo fix"
+    },
+    {
+      "id": "T-222",
+      "title": "M4-E3: daemon reaper + tran so daemon + single-owner :9222 (do ben van hanh, K-002)",
+      "agent": "hermes",
+      "status": "queued",
+      "scope": [
+        "scripts/regression.sh",
+        "scripts/bhkit-run.sh",
+        "tests/**",
+        "docs/KIT.md"
+      ],
+      "deps": [
+        "T-219a"
+      ],
+      "notes": "D-046 #6: K-002 da do duoc — 33 daemon browser_harness tich tuy tren MOT Chrome :9222 lam regression flake; dau tuan sau khi co nguoi don. Can: reaper don daemon het TTL/sach socket; tran so daemon; MOT chu so huu duy nhat cho :9222 (khong ai khac duoc noi). KHONG duoc lam regression dai hon: reaper phai chay SAU moi lan test."
+    },
+    {
+      "id": "T-223",
+      "title": "M4-E4: probe check #7 (khong con process nao chay version khong active) + ho tro vong rollback that",
+      "agent": "devin",
+      "status": "queued",
+      "scope": [
+        "kit/bhkit/probe.py",
+        "kit/bhkit/runtime.py",
+        "kit/bhkit/lease.py",
+        "tests/test_deploy.py"
+      ],
+      "deps": [
+        "T-219a"
+      ],
+      "notes": "D-046 #1(b): probe hien chay trong process MOI nen PASS ca khi he thong dang hong (daemon 0.5.0 cu van giu :9222, khong biet lease ton tai). Check #7: liet ke process dang nap release != active (dung registry pid/version + fd/socket) → FAIL neu con. Them: vong rollback THAT ve 0.5.0 roi forward lai (P2 condition (c)). Cam: khong ghi ngoai worktree, khong dung production."
+    },
+    {
+      "id": "T-224",
+      "title": "M4-E5: soak/chaos harness 48-72h + oracle doc lap (thay shadow pha 2)",
+      "agent": "hermes",
+      "status": "queued",
+      "scope": [
+        "tests/**",
+        "scripts/**",
+        "docs/**"
+      ],
+      "deps": [
+        "T-219b"
+      ],
+      "notes": "D-046 #5: 200 action chi ra can tren ~1,5% (quy tac 3/n) — smoke test, khong phai bang chung an toan. Thay shadow pha 2 bang soak: production 0.6.0, workload that, chaos (kill Chrome, kill daemon giua action, 2 client tranh lease, flip/rollback giua phien) + assert lien tuc: tran daemon; khong process nao chay version cu; lease khong bi vi pham; KHONG retry sau AMBIGUOUS; 0 false-OK theo ORACLE DOC LAP (khong dung verifier cua bhkit — vong tron)."
+    },
+    {
+      "id": "T-225",
+      "title": "M4-D2: chinh sach AMBIGUOUS cho target khong verify duoc + screenshot action khong idempotent",
+      "agent": "devin",
+      "status": "queued",
+      "scope": [
+        "kit/bhkit/action_guard.py",
+        "kit/bhkit/observe.py",
+        "kit/bhkit/ops.py",
+        "tests/**"
+      ],
+      "deps": [
+        "T-216"
+      ],
+      "notes": "D-046 #7: vision = gioi han pham vi lane, khong phai tinh nang thieu (da co hit-test elementFromPoint T-213, shadow DOM, canvas, same-origin frame). Con thai thiet: cross-origin iframe + khong co postcondition → phai tra AMBIGUOUS_OUTCOME (khong duoc mac dinh OK); screenshot moi action khong idempotent de audit sau nay. Bat bien: sau AMBIGUOUS tren action khong idempotent → khong bao gio tu retry, dung va escalate."
     }
   ],
   "backlog": [
