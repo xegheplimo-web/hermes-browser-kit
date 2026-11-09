@@ -13,7 +13,8 @@
       "done",
       "blocked",
       "failed"
-    ]
+    ],
+    "schema_version": "1.1"
   },
   "tasks": [
     {
@@ -337,7 +338,7 @@
       "id": "T-218",
       "title": "M4-D: vision.py (observe/ground/act) + DPI coordinate calibration fixture",
       "agent": "tbd",
-      "status": "queued",
+      "status": "deferred",
       "scope": [
         "kit/bhkit/vision.py",
         "kit/bhkit/selftest.py",
@@ -349,7 +350,7 @@
       "deps": [
         "T-217"
       ],
-      "notes": "HOÃN khỏi M4 (D-016): DOM-first 72/72 — chưa có dữ liệu DOM fail; coordinate+DPI là nguồn wrong-target mới. Quyết lại sau C dựa trên số liệu sự cố + K-001."
+      "notes": "HOÃN khỏi M4 (D-016): DOM-first 72/72 — chưa có dữ liệu DOM fail; coordinate+DPI là nguồn wrong-target mới. Quyết lại sau C dựa trên số liệu sự cố + K-001. | Claude round-2: defer confirmed — no DOM-fail data yet; revisit after C + K-002."
     },
     {
       "id": "T-219",

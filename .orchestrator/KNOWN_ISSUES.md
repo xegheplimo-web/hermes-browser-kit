@@ -8,7 +8,7 @@
 
 | ID | Test / gate | Why quarantined | Exit criterion |
 |---|---|---|---|
-| K-001 | _(snippet / test)_ | flaky against shared Chrome :9222 (tab contention, not code) | run serialised or isolated profile + 20 green runs |
+| K-002 | _(:9222 shared-profile contention)_ | K-001's exit criterion was met on an ISOLATED headless Chrome (20/20 under both flag sets, T-216 S6) — the ORIGINAL condition (:9222 shared with other agents) was never re-measured after 0.5.0 | 20 consecutive green runs against :9222 with 2+ concurrent bhkit agents; if it flakes, record the flag set that fixes it and propose a K-001-style closure |
 
 ## Accepted debt
 
@@ -26,4 +26,4 @@
 
 | ID | Closed on | Resolution |
 |---|---|---|
-| — | — | — |
+| K-001 | 2026-11-09 | Exit criterion met by T-216 S6: 20/20 consecutive runs on ISOLATED headless Chrome, both default and `--disable-background-timer-throttling --disable-renderer-backgrounding`. The flake source was shared-:9222 tab contention, not kit code. Superseded by K-002 for the :9222 condition itself. |
