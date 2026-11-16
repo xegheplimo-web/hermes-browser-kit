@@ -480,6 +480,17 @@
         "T-219a"
       ],
       "notes": "PR #1 merged squash 8176185 (2026-11-16). 40/40 tests; 5 regression tests red tren a5f5a4b; drill A/B/C pass. Con lai: production migrate trong cua so bao tri."
+    },
+    {
+      "id": "T-227",
+      "title": "Installer: root-only manifest exclusion + git-tracked source set",
+      "agent": "devin",
+      "status": "done",
+      "scope": [
+        "scripts/install-bhkit.ps1",
+        "tests/test_installer_immutability.py"
+      ],
+      "notes": "PR #2 merged squash 34e47d4 (2026-11-16). 46/46 tests; 6 regression tests red tren commit truoc; drill Migrate->Build->Rollback->Forward RC=0. Installer sha256 0270acd4...; production van flat 0.5.0."
     }
   ],
   "backlog": [
