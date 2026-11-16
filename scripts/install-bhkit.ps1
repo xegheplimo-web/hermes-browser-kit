@@ -71,11 +71,17 @@ function Test-IsRootArtifact([string]$rootFullName, [System.IO.FileInfo]$file) {
   return ($rel -eq 'manifest.json')
 }
 
-function Get-SourceFiles([string]$srcPkg) {
-  # Candidate files for a Build/Migrate copy. Inside a git work tree only
-  # tracked files are enumerated (git ls-files -- gitignored and untracked
-  # bytes never reach a sealed release); outside a work tree fall back to a
-  # recursive listing and warn that ignored files may leak in.
+function Get-SourceFiles([string]$srcPkg, [switch]$AllFiles) {
+  # Candidate files for a Build/Migrate copy. -AllFiles forces a plain
+  # recursive disk listing (MigrateLegacy archives the LIVE flat install
+  # byte-for-byte -- git tracking is irrelevant there and ls-files would
+  # drop live modules). Otherwise, inside a git work tree only tracked
+  # files are enumerated (git ls-files -- gitignored and untracked bytes
+  # never reach a sealed release); outside a work tree fall back to the
+  # disk listing and warn that ignored files may leak in.
+  if ($AllFiles) {
+    return @(Get-ChildItem -LiteralPath $srcPkg -Recurse -File)
+  }
   $top = $null
   if (Get-Command git -ErrorAction SilentlyContinue) {
     # native stderr under $ErrorActionPreference='Stop' throws
@@ -91,19 +97,35 @@ function Get-SourceFiles([string]$srcPkg) {
     $top = [System.IO.Path]::GetFullPath(("$top".Trim() -replace '/', '\')).TrimEnd('\', '/')
     $prefix = (Get-RelativePath $top $srcPkg.TrimEnd('\', '/')) -replace '\\', '/'
     if (-not $prefix) { $prefix = '.' }
+    # ls-files -z emits raw UTF-8 paths, but PS 5.1 decodes native stdout
+    # with the console code page -- non-ASCII names come back garbled and
+    # Test-Path would silently drop them. Read the stream ourselves with
+    # an explicit UTF-8 encoding instead.
     try {
-      $raw = (& git -C $top ls-files -z -- $prefix) -join "`n"
-    } catch { $raw = '' }
-    if ($LASTEXITCODE -eq 0) {
-      $files = @()
-      foreach ($p in ($raw -split "`0")) {
-        if (-not $p) { continue }
-        $full = Join-Path $top ($p -replace '/', '\')
-        if (Test-Path -LiteralPath $full -PathType Leaf) {
-          $files += Get-Item -LiteralPath $full
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = 'git'
+      $psi.Arguments = '-C "' + $top + '" ls-files -z -- "' + $prefix + '"'
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $psi.UseShellExecute = $false
+      $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+      $p = [System.Diagnostics.Process]::Start($psi)
+      $raw = $p.StandardOutput.ReadToEnd()
+      $null = $p.StandardError.ReadToEnd()
+      $p.WaitForExit()
+      $exit = $p.ExitCode
+      $p.Dispose()
+      if ($exit -eq 0) {
+        $files = @()
+        foreach ($pth in ($raw -split "`0")) {
+          if (-not $pth) { continue }
+          $full = Join-Path $top ($pth -replace '/', '\')
+          if (Test-Path -LiteralPath $full -PathType Leaf) {
+            $files += Get-Item -LiteralPath $full
+          }
         }
       }
-    }
+    } catch { $files = $null }
   }
   if ($null -eq $files) {
     Write-Warning "source is not a git work tree -- copying all files (gitignored files may be included)"
@@ -756,8 +778,9 @@ elseif ($Mode -eq 'MigrateLegacy') {
   $oldVer = Read-BhkitVersion $TargetDir
 
   # H_live: hash of the LIVE flat package -- the release must reproduce it.
-  # Hash the same set Copy-PackageFiles will archive.
-  $flatFiles = Get-SourceFiles $TargetDir
+  # Hash the same set Copy-PackageFiles will archive; ALWAYS the disk set --
+  # a flat install inside a git work tree must not lose untracked modules.
+  $flatFiles = Get-SourceFiles $TargetDir -AllFiles
   $H = Get-TreeHash $TargetDir $flatFiles
   if ($ExpectedHash) {
     if ($ExpectedHash -notmatch '^[0-9a-fA-F]{64}$') {

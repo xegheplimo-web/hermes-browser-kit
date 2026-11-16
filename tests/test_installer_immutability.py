@@ -237,6 +237,27 @@ class MigrateLegacyModeTests(InstallerCase):
         self.assertEqual(cur["version"], "0.5.0")
         self.assertTrue(os.path.basename(active).startswith("0.5.0+legacy."))
 
+    def test_migrate_archives_untracked_files_from_disk(self):
+        """The legacy archive copies the LIVE install from disk -- git
+        ls-files must never drop untracked modules when the flat dir
+        happens to sit inside a work tree."""
+        if not GIT:
+            if REQUIRED:
+                self.fail("BHKIT_REQUIRE_INSTALLER_TESTS=1 but git is "
+                          "unavailable")
+            self.skipTest("requires git")
+        self.flat_install()
+        lib_root = os.path.dirname(self.libdir)      # repo beside the pkg,
+        _git(lib_root, "init", "-q")                 # so .git is never in it
+        _git(lib_root, "add", "-A")
+        extra = os.path.join(self.libdir, "extra_mod.py")
+        _write(extra, "EXTRA = 1\n")                 # stays untracked
+        r = self.run_install("-Mode", "MigrateLegacy", "-Force")
+        self.assertIn("LEGACY PROBE PASS", r.stdout)
+        (rid,) = _release_dirs(self.releases)
+        self.assertTrue(os.path.isfile(
+            os.path.join(self.releases, rid, "bhkit", "extra_mod.py")))
+
 
 class BuildImmutabilityTests(InstallerCase):
     """Mode Build: release identity is the tree hash, never version."""
@@ -395,6 +416,27 @@ class BuildImmutabilityTests(InstallerCase):
         r = self.build("-SourceDir", src)
         self.assertIn("not a git work tree", r.stdout + r.stderr)
         self.assertEqual(len(_release_dirs(self.releases)), 1)
+
+    def test_build_seals_non_ascii_tracked_files(self):
+        """git ls-files -z emits UTF-8: a tracked non-ASCII filename must
+        decode correctly and be sealed (PS 5.1 code-page decoding garbles
+        it into a path Test-Path silently drops)."""
+        if not GIT:
+            if REQUIRED:
+                self.fail("BHKIT_REQUIRE_INSTALLER_TESTS=1 but git is "
+                          "unavailable")
+            self.skipTest("requires git")
+        src = self._src("0.6.0rc1")
+        _git(src, "init", "-q")
+        fname = "mô-đun-ưu.py"
+        _write(os.path.join(src, "bhkit", fname), "X = 1\n")
+        _git(src, "add", "-A")
+        self.build("-SourceDir", src)
+        (rid,) = _release_dirs(self.releases)
+        rel_pkg = os.path.join(self.releases, rid, "bhkit")
+        self.assertTrue(os.path.isfile(os.path.join(rel_pkg, fname)))
+        pins = json.loads(_read(self.pins))["pins"]
+        self.assertEqual(pins[0]["tree_hash"], _tree_hash(rel_pkg))
 
 
 class RollbackModeTests(InstallerCase):
