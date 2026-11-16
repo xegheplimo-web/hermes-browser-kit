@@ -65,6 +65,53 @@ function Get-RelativePath([string]$fromDir, [string]$toPath) {
   return ($rel -replace '/', '\')
 }
 
+function Test-IsRootArtifact([string]$rootFullName, [System.IO.FileInfo]$file) {
+  # true only for <root>/manifest.json -- nested manifests belong to extensions and must be kept
+  $rel = $file.FullName.Substring($rootFullName.TrimEnd('\','/').Length).TrimStart('\','/') -replace '\\','/'
+  return ($rel -eq 'manifest.json')
+}
+
+function Get-SourceFiles([string]$srcPkg) {
+  # Candidate files for a Build/Migrate copy. Inside a git work tree only
+  # tracked files are enumerated (git ls-files -- gitignored and untracked
+  # bytes never reach a sealed release); outside a work tree fall back to a
+  # recursive listing and warn that ignored files may leak in.
+  $top = $null
+  if (Get-Command git -ErrorAction SilentlyContinue) {
+    # native stderr under $ErrorActionPreference='Stop' throws
+    # NativeCommandError (PS 5.1) -- a failed rev-parse means 'not a work
+    # tree', not a script abort (see Invoke-Probe).
+    try {
+      $top = & git -C $srcPkg rev-parse --show-toplevel 2>$null
+    } catch { $top = $null }
+    if ($LASTEXITCODE -ne 0 -or -not $top) { $top = $null }
+  }
+  $files = $null
+  if ($top) {
+    $top = [System.IO.Path]::GetFullPath(("$top".Trim() -replace '/', '\')).TrimEnd('\', '/')
+    $prefix = (Get-RelativePath $top $srcPkg.TrimEnd('\', '/')) -replace '\\', '/'
+    if (-not $prefix) { $prefix = '.' }
+    try {
+      $raw = (& git -C $top ls-files -z -- $prefix) -join "`n"
+    } catch { $raw = '' }
+    if ($LASTEXITCODE -eq 0) {
+      $files = @()
+      foreach ($p in ($raw -split "`0")) {
+        if (-not $p) { continue }
+        $full = Join-Path $top ($p -replace '/', '\')
+        if (Test-Path -LiteralPath $full -PathType Leaf) {
+          $files += Get-Item -LiteralPath $full
+        }
+      }
+    }
+  }
+  if ($null -eq $files) {
+    Write-Warning "source is not a git work tree -- copying all files (gitignored files may be included)"
+    $files = @(Get-ChildItem -LiteralPath $srcPkg -Recurse -File)
+  }
+  return $files
+}
+
 function Get-ActiveReleaseDir {
   if (-not (Test-Path -LiteralPath $CurrentFile -PathType Leaf)) { return $null }
   try {
@@ -87,11 +134,13 @@ function Get-ActiveReleaseId {
   } catch { return $null }
 }
 
-function Get-TreeHash([string]$packageDir) {
+function Get-TreeHash([string]$packageDir, [System.IO.FileInfo[]]$files = $null) {
   # CANONICAL tree hash (D-052). $packageDir is the bhkit package dir
   # (<release>\bhkit for a release, <TargetDir> for a flat install).
-  #   * walk the package dir; skip __pycache__/ components, *.pyc files and
-  #     manifest.json;
+  #   * walk the package dir (or hash the given $files -- used so the source
+  #     identity matches exactly what Copy-PackageFiles will seal); skip
+  #     __pycache__/ components, *.pyc files and the ROOT manifest.json
+  #     (nested manifests are content and are hashed);
   #   * one line per file: "<relpath> <sha256>" -- relpath relative to the
   #     package dir with '/' separators, sha256 lowercase hex of file bytes;
   #   * sort lines by path (ordinal), join with '\n', hash the UTF-8 bytes.
@@ -100,11 +149,12 @@ function Get-TreeHash([string]$packageDir) {
     throw "tree hash: package dir missing: '$packageDir'."
   }
   $root = $packageDir.TrimEnd('\', '/')
+  if ($null -eq $files) { $files = @(Get-ChildItem -LiteralPath $root -Recurse -File) }
   $byPath = @{}
-  foreach ($f in (Get-ChildItem -LiteralPath $root -Recurse -File)) {
+  foreach ($f in $files) {
     $rel = $f.FullName.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/'
     if (($rel -split '/') -contains '__pycache__') { continue }
-    if ($f.Name -eq 'manifest.json' -or $f.Name.ToLowerInvariant().EndsWith('.pyc')) { continue }
+    if ((Test-IsRootArtifact $root $f) -or $f.Name.ToLowerInvariant().EndsWith('.pyc')) { continue }
     $byPath[$rel] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
   }
   $paths = @($byPath.Keys)
@@ -118,7 +168,7 @@ function Get-TreeHash([string]$packageDir) {
 function Write-ReleaseManifest([string]$releaseDir, [string]$ver, [string]$releaseId, [string]$treeHash) {
   # SKILL.LOCK-style manifest: path -> sha256 (sorted, __pycache__ excluded).
   $files = Get-ChildItem -LiteralPath $releaseDir -Recurse -File |
-    Where-Object { $_.FullName -notmatch '\\__pycache__\\' -and $_.Name -ne 'manifest.json' } |
+    Where-Object { $_.FullName -notmatch '\\__pycache__\\' -and -not (Test-IsRootArtifact $releaseDir $_) } |
     Sort-Object FullName
   $list = @()
   $total = 0
@@ -212,39 +262,40 @@ function Invoke-Probe([string]$releaseDir, [string]$currentPath, [string]$label)
 $script:LegacyProbePy = @'
 import hashlib, os, sys
 sys.dont_write_bytecode = True
-rel = os.path.abspath(sys.argv[1])
+rel_dir = os.path.abspath(sys.argv[1])
 want_ver, want_hash = sys.argv[2], sys.argv[3].lower()
-sys.path.insert(0, rel)
+sys.path.insert(0, rel_dir)
 import bhkit
 ver = getattr(bhkit, '__version__', None)
 if ver != want_ver:
     print('LEGACY PROBE FAIL: __version__ %r != %r' % (ver, want_ver))
     sys.exit(1)
 bf = os.path.normcase(os.path.abspath(bhkit.__file__))
-root = os.path.normcase(rel) + os.sep
+root = os.path.normcase(rel_dir) + os.sep
 if not bf.startswith(root):
-    print('LEGACY PROBE FAIL: __file__ %r not under %r' % (bf, rel))
+    print('LEGACY PROBE FAIL: __file__ %r not under %r' % (bf, rel_dir))
     sys.exit(1)
 entries = []
-pkg = os.path.join(rel, 'bhkit')
+pkg = os.path.join(rel_dir, 'bhkit')
 for r_, ds, fs in os.walk(pkg):
     ds[:] = [d for d in ds if d != '__pycache__']
     for fn in fs:
-        if fn == 'manifest.json' or fn.lower().endswith('.pyc'):
-            continue
         p = os.path.join(r_, fn)
+        rel = os.path.relpath(p, pkg).replace(os.sep, '/')
+        if rel == 'manifest.json' or fn.lower().endswith('.pyc'):
+            continue
         h = hashlib.sha256()
         with open(p, 'rb') as fh:
             for ch in iter(lambda: fh.read(65536), b''):
                 h.update(ch)
-        entries.append((os.path.relpath(p, pkg).replace(os.sep, '/'), h.hexdigest()))
+        entries.append((rel, h.hexdigest()))
 entries.sort(key=lambda e: e[0])
 blob = '\n'.join('%s %s' % e for e in entries)
 th = hashlib.sha256(blob.encode('utf-8')).hexdigest()
 if th != want_hash:
     print('LEGACY PROBE FAIL: tree hash %s != %s' % (th, want_hash))
     sys.exit(1)
-print('LEGACY PROBE PASS bhkit %s @ %s' % (ver, rel))
+print('LEGACY PROBE PASS bhkit %s @ %s' % (ver, rel_dir))
 '@
 
 function Invoke-LegacyProbe([string]$releaseDir, [string]$expectVersion, [string]$expectHash, [string]$label) {
@@ -480,12 +531,18 @@ function Write-CurrentStaged([string]$staged, [string]$ver, [string]$rid, [strin
   return $relPointer
 }
 
-function Copy-PackageFiles([string]$srcPkg, [string]$dstPkg) {
+function Copy-PackageFiles([string]$srcPkg, [string]$dstPkg, [System.IO.FileInfo[]]$files = $null) {
   # Copy package files applying the canonical exclusions; returns file count.
-  $files = @(Get-ChildItem -LiteralPath $srcPkg -Recurse -File |
-    Where-Object { ($_.FullName.Substring($srcPkg.TrimEnd('\','/').Length).TrimStart('\','/') -replace '\\','/' -split '/') -notcontains '__pycache__' -and
-                   -not $_.Name.ToLowerInvariant().EndsWith('.pyc') -and
-                   $_.Name -ne 'manifest.json' })
+  # $files is the caller-enumerated source set (Get-SourceFiles: git-tracked
+  # only inside a work tree, everything + a warning outside one); when not
+  # given it is enumerated here.
+  $srcRoot = $srcPkg.TrimEnd('\', '/')
+  if ($null -eq $files) { $files = @(Get-SourceFiles $srcPkg) }
+  $files = @($files | Where-Object {
+    $rel = $_.FullName.Substring($srcRoot.Length).TrimStart('\','/') -replace '\\','/'
+    (($rel -split '/') -notcontains '__pycache__') -and
+      -not $_.Name.ToLowerInvariant().EndsWith('.pyc') -and
+      -not (Test-IsRootArtifact $srcRoot $_) })
   foreach ($f in $files) {
     $rel = $f.FullName.Substring($srcPkg.TrimEnd('\','/').Length).TrimStart('\', '/')
     $dest = Join-Path $dstPkg $rel
@@ -536,8 +593,11 @@ if ($Mode -eq 'Build') {
     }
   }
 
-  # identity = tree hash of the package content (version is only a label)
-  $srcHash = Get-TreeHash $SourceBhkit
+  # identity = tree hash of the package content (version is only a label);
+  # hash exactly the file set Copy-PackageFiles will seal (git ls-files
+  # inside a work tree, all files + warning outside one)
+  $srcFiles = Get-SourceFiles $SourceBhkit
+  $srcHash = Get-TreeHash $SourceBhkit $srcFiles
   $newId = "$Version+$($srcHash.Substring(0, 8))"
   $ReleaseDir = Join-Path $ReleasesDir $newId
 
@@ -606,7 +666,7 @@ if ($Mode -eq 'Build') {
       $ts = Get-Date -Format 'yyyyMMdd-HHmmssfff'
       $staging = Join-Path $ReleasesDir ".staging-$ts-$PID"
       $null = New-Item -ItemType Directory -Path (Join-Path $staging 'bhkit') -Force
-      $count = Copy-PackageFiles $SourceBhkit (Join-Path $staging 'bhkit')
+      $count = Copy-PackageFiles $SourceBhkit (Join-Path $staging 'bhkit') $srcFiles
       $stageHash = Get-TreeHash (Join-Path $staging 'bhkit')
       if ($stageHash -ne $srcHash) {
         Remove-Staging $staging
@@ -696,7 +756,9 @@ elseif ($Mode -eq 'MigrateLegacy') {
   $oldVer = Read-BhkitVersion $TargetDir
 
   # H_live: hash of the LIVE flat package -- the release must reproduce it.
-  $H = Get-TreeHash $TargetDir
+  # Hash the same set Copy-PackageFiles will archive.
+  $flatFiles = Get-SourceFiles $TargetDir
+  $H = Get-TreeHash $TargetDir $flatFiles
   if ($ExpectedHash) {
     if ($ExpectedHash -notmatch '^[0-9a-fA-F]{64}$') {
       throw "-ExpectedHash must be 64 hex chars (got '$ExpectedHash')."
@@ -729,7 +791,7 @@ elseif ($Mode -eq 'MigrateLegacy') {
     # COPY only -- the source flat dir is never touched, never built from.
     $staging = Join-Path $ReleasesDir ".staging-$ts-$PID"
     $null = New-Item -ItemType Directory -Path (Join-Path $staging 'bhkit') -Force
-    Copy-PackageFiles $TargetDir (Join-Path $staging 'bhkit') | Out-Null
+    Copy-PackageFiles $TargetDir (Join-Path $staging 'bhkit') $flatFiles | Out-Null
     $H2 = Get-TreeHash (Join-Path $staging 'bhkit')
     if ($H2 -ne $H) {
       Remove-Staging $staging
