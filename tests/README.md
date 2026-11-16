@@ -161,3 +161,14 @@ Notes:
 - **Idempotent:** a second `bash scripts/regression.sh` right after a green run
   produces the same result — step 6 kills the exact PID it started and verifies
   both ports are free again, so nothing leaks between runs.
+
+## Installer tests (Windows-only)
+
+`tests/test_deploy.py` (installer cases) and `tests/test_installer_immutability.py`
+drive `scripts/install-bhkit.ps1` through real PowerShell invocations in temp
+dirs (Build / MigrateLegacy / Rollback modes, pins, GC, atomic flips). They
+require Windows + `powershell.exe` and therefore **skip on non-Windows hosts** —
+a Linux CI run does not exercise the three modes at all. On Windows set
+`BHKIT_REQUIRE_INSTALLER_TESTS=1` so a skip counts as a failure instead of
+silently passing. `BHKIT_INSTALLER_PS1=<path>` overrides the installer under
+test (used to prove the suite goes red against the pre-T-226 installer).

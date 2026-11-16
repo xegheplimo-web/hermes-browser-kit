@@ -10,29 +10,52 @@ agents can drive a shared debug Chrome reliably without new dependencies.
 
 ## 2. Install
 
-Run the installer from the repo root (Windows PowerShell 5.1 or pwsh, no
-admin required):
+The installer has three explicit modes (full contract in the Deploy
+section). Run it from the repo root (Windows PowerShell 5.1 or pwsh, no
+admin required).
+
+**Fresh install / upgrade** — `-Mode Build` (the default) seals `kit\bhkit`
+as `%LOCALAPPDATA%\hermes\lib\bhkit-releases\<version>+<h8>` and points the
+`bhkit` shim at it (`TargetDir` = `%LOCALAPPDATA%\hermes\lib\bhkit`):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-bhkit.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-bhkit.ps1 -Mode Build
 ```
 
-This copies `kit/bhkit` to `%LOCALAPPDATA%\hermes\lib\bhkit` (the default
-`TargetDir`).
+**Existing pre-T-226 flat install** at `TargetDir` — archived byte-for-byte,
+never rebuilt. Compute its canonical tree hash first (see the Deploy section
+for the definition), then migrate; `-Force` is required when no lease
+registry exists to drain-check the old dir:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-bhkit.ps1 `
+  -Mode MigrateLegacy -ExpectedHash <hex64> -Force
+```
+
+**Rollback** — re-point the shim at an already-pinned release; nothing is
+built or deleted:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-bhkit.ps1 `
+  -Mode Rollback -ReleaseId "0.6.0rc1+<h8>"   # -FlipTo <id> is an alias
+```
 
 With both optional parameters:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-bhkit.ps1 `
+  -Mode Build -AllowDirty `
   -SourceDir "<repo>\kit" `
   -TargetDir "$env:LOCALAPPDATA\hermes\lib\bhkit" `
   -WorkDir "<agent-workspace>"
 ```
 
+- `-Mode`: `Build` (default) | `MigrateLegacy` | `Rollback`.
 - `-SourceDir <dir>`: directory that contains `bhkit\__init__.py`
   (default: `<repo>\kit`). Anything else throws.
-- `-TargetDir <dir>`: where the `bhkit` package files land
+- `-TargetDir <dir>`: where the `bhkit` shim + pointer live
   (default: `%LOCALAPPDATA%\hermes\lib\bhkit`).
+- `-AllowDirty`: Build requires a clean worktree unless this is passed.
 - `-WorkDir <workspace>`: when given, the installer also writes the bootstrap
   file `<WorkDir>\agent_helpers.py` (UTF-8 without BOM) from the single source
   of truth `<repo>\bootstrap\agent_helpers_template.py`.
@@ -41,16 +64,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-bhkit.ps1 `
   `%LOCALAPPDATA%\hermes\lib\agent_helpers.py`) — the global seed every new
   browser_exec workspace is initialized from (see §3).
 
-The installer is idempotent: re-running it produces the same result with no
-errors. It prints each file copied and finishes with
-`installed <n> file(s) to <TargetDir>`, plus `wrote <path>` when `-WorkDir`
-is used. It touches nothing outside SourceDir / TargetDir / WorkDir (plus,
-with `-GlobalHelpers`, the single global seed path above).
+Re-running Build with identical content is a verified no-op when that
+release is already active (after a rollback it re-activates the existing
+release — nothing is rebuilt). Re-running it for a version whose release
+exists with DIFFERENT bytes refuses loudly — bump `__version__`. It touches
+nothing outside SourceDir / TargetDir / WorkDir (plus, with
+`-GlobalHelpers`, the single global seed path above).
 
 Test mode (temp dirs, no system paths touched):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-bhkit.ps1 `
+  -Mode Build -AllowDirty `
   -SourceDir "$PWD\_src" -TargetDir "$PWD\_lib\bhkit" -WorkDir "$PWD\_ws"
 ```
 
@@ -293,17 +318,82 @@ invalid → `ImportError` — no silent fallback to any release dir. A release d
 is **read-only after the flip**: deploy a new version, never patch in place
 (the manifest hashes would no longer match).
 
-**Deploy.** `scripts\install-bhkit.ps1` builds
-`bhkit-releases\<version>\` + manifest, stages a candidate pointer, probes the
-candidate, writes the shim, then flips `current.json` atomically
-(`File.Replace`/`File.Move`, bounded backoff on Windows reader locks — if it
-still fails, it FAILS and does not flip). A post-flip probe of the active
-release runs too; on failure the pointer/shim are rolled back. `-FlipTo
-<version>` re-points at an existing release (rollback deploy). Keep ≥2
-releases (`-KeepReleases`); GC consults the registry first — a release with a
-live registered pid is never deleted. A legacy flat `bhkit\` install is
-archived into `bhkit-releases\` before the first flip. `-ReleasesDir` /
-`-CurrentFile` / `-Version` / `-PythonExe` redirect everything for tests.
+**Deploy (T-226, D-052: content-hash identity + 3 modes).** Release identity
+is the *tree hash* of the package — version is only a label. Release dirs are
+`bhkit-releases\<version>+<h8>` (built) or `<version>+legacy.<h8>` (archived
+flat installs), where `h8` is the first 8 chars of the canonical tree hash:
+
+> walk `<release>\bhkit\**`, skip `__pycache__\`, `*.pyc`, `manifest.json`;
+> one `<relpath> <sha256>` line per file (`/` separators, relpath relative to
+> the package dir, sha lowercase hex), lines sorted by path ordinal, joined
+> with `\n`, sha256 of the UTF-8 bytes.
+
+The verifier always recomputes from disk; `manifest.json` is provenance, never
+proof. `kit/bhkit/**` is `-text` in `.gitattributes` so autocrlf cannot change
+hashes per machine.
+
+```
+install-bhkit.ps1 -Mode Build          [-Version X] [-AllowDirty]
+install-bhkit.ps1 -Mode MigrateLegacy  [-ExpectedHash <hex64>] [-LegacyId <id>] [-Force]
+install-bhkit.ps1 -Mode Rollback       -ReleaseId <id>     # -FlipTo <id> is an alias
+```
+
+- **Build** (default; keeps `-SourceDir` `-TargetDir` `-ReleasesDir`
+  `-CurrentFile` `-WorkDir` `-PythonExe` `-KeepReleases` `-FlipTo`) requires a
+  clean worktree unless `-AllowDirty` (`source_commit` = `git rev-parse HEAD`
+  goes into the pin) and a source package containing `probe.py`, `lease.py`
+  and `core.py` — a release that cannot verify or drain itself is refused up
+  front, before anything is sealed. Builds into
+  `bhkit-releases\.staging-<ts>`, seals, `[IO.Directory]::Move`s to
+  `<version>+<h8>`. If a release for that version already exists: identical
+  tree hash AND already active → `no-op: identical content`; identical hash
+  but a different release is active (e.g. after a rollback) → the existing
+  release is re-activated via candidate probe + flip, still no rebuild;
+  different hash → throw (the existing dir is never touched). Then candidate
+  probe → atomic flip (`File.Replace`/`File.Move`, bounded backoff on reader
+  locks — failure = NO flip) → active probe → GC. A build release always
+  probes through its own `probe.py` — the installer-owned legacy probe is
+  never a fallback.
+- **MigrateLegacy** archives a flat `bhkit\` install: refuses when the target
+  is already a shim; hashes the live dir (`-ExpectedHash` must match when
+  given); copies to `.staging-<ts>\bhkit` → re-hash → move to
+  `<version>+legacy.<h8>` → re-hash → pin `origin:"legacy"`; refuses to flip
+  while the lease registry reports a live pid holding the old dir (no
+  registry → requires `-Force`); flips `current.json`, renames the flat dir
+  to `bhkit.pre-shim-<ts>` (**kept**, never deleted), writes the shim, and
+  probes via an installer-owned `python -c` (`bhkit.__version__`,
+  `bhkit.__file__` under the release, tree hash) — the release's `probe.py`
+  is never executed for a legacy archive, even when it happens to ship one.
+  On a post-flip failure the run's pointer artifacts (`current.json*`) are
+  removed before the flat dir is restored, so a re-run is not refused as an
+  "already a shim" install and the abandoned `bhkit.failed-shim-<ts>` dir
+  carries no live pointer.
+- **Rollback** takes an opaque `-ReleaseId` (never cast to a version), refuses
+  when the pin is missing or the on-disk tree hash differs from the pin, then
+  flips `current.json` and probes — selected by the pin's `origin` (`build` →
+  the release's own `probe.py`; `legacy` → the installer-owned probe). No
+  build, no delete.
+
+**Pins.** `<lib>\bhkit-pins.json` (outside `bhkit-releases\`, atomic write):
+`{"schema":1,"pins":[{release_id,version,tree_hash,source_commit,origin,
+created_at}]}` with `origin` = `build|legacy`. Build/MigrateLegacy write a
+pin after the release is sealed and hashed; Rollback refuses unpinned or
+hash-mismatched releases.
+
+**Immutability + GC.** A sealed release dir is immutable: nothing rewrites
+it, and the only deletion path is `Remove-Release` inside GC (every
+`Remove-Item` in the script sits inside `Remove-Release`/`Remove-Staging`).
+GC keeps ≥ `max(2, -KeepReleases)` and refuses the active release, the
+previous release (rollback target), every pinned release, and any release
+with a live registered pid — when a release has no `lease.py` it fails closed
+and is kept.
+
+> **Test coverage note:** the PowerShell-driven installer tests
+> (`tests/test_deploy.py` installer cases, `tests/test_installer_immutability.py`)
+> run real `install-bhkit.ps1` invocations in temp dirs and therefore SKIP on
+> non-Windows hosts — a Linux CI run does not exercise Build / MigrateLegacy /
+> Rollback at all. On Windows set `BHKIT_REQUIRE_INSTALLER_TESTS=1` so a skip
+> fails the suite instead of silently passing.
 
 **Probe** (`bhkit.probe`, stdlib only — runs as `python -m bhkit.probe` or
 `python kit\bhkit\probe.py`). Exit 0 = release safe to activate; non-zero on
