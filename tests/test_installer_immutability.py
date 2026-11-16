@@ -30,7 +30,13 @@ PS1 = os.environ.get("BHKIT_INSTALLER_PS1") or os.path.join(
     REPO, "scripts", "install-bhkit.ps1")
 FIXTURE_PKG = os.path.join(REPO, "tests", "fixtures", "legacy-0.5.0", "bhkit")
 PWSH = shutil.which("powershell") or shutil.which("powershell.exe")
+GIT = shutil.which("git")
 REQUIRED = os.environ.get("BHKIT_REQUIRE_INSTALLER_TESTS") == "1"
+
+
+def _git(repo, *args):
+    subprocess.run([GIT, "-C", repo] + list(args), check=True,
+                   capture_output=True, text=True, timeout=60)
 
 
 def _sha256(path):
@@ -54,18 +60,19 @@ def _write(path, text):
 def _tree_hash(pkg_dir):
     """Canonical tree hash — MUST match Get-TreeHash in install-bhkit.ps1.
 
-    Walk the bhkit package dir; skip __pycache__/ dirs, *.pyc files and
-    manifest.json. One line per file "<relpath> <sha256>" (relpath uses '/'),
+    Walk the bhkit package dir; skip __pycache__/ dirs, *.pyc files and the
+    ROOT manifest.json (nested manifests are extension content and ARE
+    hashed). One line per file "<relpath> <sha256>" (relpath uses '/'),
     lines sorted by path ordinal, joined with '\n', hashed as UTF-8.
     """
     entries = []
     for root, dirs, files in os.walk(pkg_dir):
         dirs[:] = [d for d in dirs if d != "__pycache__"]
         for fn in files:
-            if fn == "manifest.json" or fn.lower().endswith(".pyc"):
-                continue
             p = os.path.join(root, fn)
             rel = os.path.relpath(p, pkg_dir).replace(os.sep, "/")
+            if rel == "manifest.json" or fn.lower().endswith(".pyc"):
+                continue
             entries.append((rel, _sha256(p)))
     entries.sort(key=lambda e: e[0])
     blob = "\n".join("%s %s" % e for e in entries)
@@ -230,6 +237,27 @@ class MigrateLegacyModeTests(InstallerCase):
         self.assertEqual(cur["version"], "0.5.0")
         self.assertTrue(os.path.basename(active).startswith("0.5.0+legacy."))
 
+    def test_migrate_archives_untracked_files_from_disk(self):
+        """The legacy archive copies the LIVE install from disk -- git
+        ls-files must never drop untracked modules when the flat dir
+        happens to sit inside a work tree."""
+        if not GIT:
+            if REQUIRED:
+                self.fail("BHKIT_REQUIRE_INSTALLER_TESTS=1 but git is "
+                          "unavailable")
+            self.skipTest("requires git")
+        self.flat_install()
+        lib_root = os.path.dirname(self.libdir)      # repo beside the pkg,
+        _git(lib_root, "init", "-q")                 # so .git is never in it
+        _git(lib_root, "add", "-A")
+        extra = os.path.join(self.libdir, "extra_mod.py")
+        _write(extra, "EXTRA = 1\n")                 # stays untracked
+        r = self.run_install("-Mode", "MigrateLegacy", "-Force")
+        self.assertIn("LEGACY PROBE PASS", r.stdout)
+        (rid,) = _release_dirs(self.releases)
+        self.assertTrue(os.path.isfile(
+            os.path.join(self.releases, rid, "bhkit", "extra_mod.py")))
+
 
 class BuildImmutabilityTests(InstallerCase):
     """Mode Build: release identity is the tree hash, never version."""
@@ -311,6 +339,104 @@ class BuildImmutabilityTests(InstallerCase):
                                   "agent_helpers_template.py"))
         self.assertTrue(got.strip(), "global seed is empty")
         self.assertEqual(got, want)
+
+    def test_nested_manifest_is_copied_and_hashed(self):
+        """ext/manifest.json is extension content, not an installer artifact:
+        it is sealed into the release and contributes to the tree hash, so
+        mutating it is a content change (same-version build refuses)."""
+        src = self._src("0.6.0rc1")
+        ext = os.path.join(src, "bhkit", "ext")
+        os.makedirs(ext)
+        mf = os.path.join(ext, "manifest.json")
+        _write(mf, '{"ext": "one"}\n')
+        self.build("-SourceDir", src)
+        (name,) = _release_dirs(self.releases)
+        rel_pkg = os.path.join(self.releases, name, "bhkit")
+        rel_mf = os.path.join(rel_pkg, "ext", "manifest.json")
+        self.assertTrue(os.path.isfile(rel_mf),
+                        "nested manifest.json was not sealed into the release")
+        h1 = _tree_hash(rel_pkg)
+        b1 = _sha256(rel_mf)
+
+        _write(mf, '{"ext": "two"}\n')
+        r = self.build("-SourceDir", src, expect=None)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(h1, r.stdout + r.stderr)
+        self.assertEqual(_sha256(rel_mf), b1)          # sealed bytes untouched
+        self.assertEqual(_tree_hash(rel_pkg), h1)
+        self.assertEqual(_release_dirs(self.releases), [name])
+
+    def test_root_manifest_not_hashed(self):
+        """<pkg>/manifest.json is the installer's own artifact name: it is
+        neither sealed nor hashed, while a nested manifest still counts."""
+        src = self._src("0.6.0rc1")
+        pkg = os.path.join(src, "bhkit")
+        os.makedirs(os.path.join(pkg, "ext"))
+        _write(os.path.join(pkg, "ext", "manifest.json"), '{"ext": 1}\n')
+        h_want = _tree_hash(pkg)
+        _write(os.path.join(pkg, "manifest.json"),
+               '{"name": "installer-artifact"}\n')
+        self.assertEqual(_tree_hash(pkg), h_want)      # root artifact ignored
+        self.build("-SourceDir", src)
+        (name,) = _release_dirs(self.releases)
+        self.assertEqual(name, "0.6.0rc1+%s" % h_want[:8])
+        pins = json.loads(_read(self.pins))["pins"]
+        self.assertEqual([p["tree_hash"] for p in pins], [h_want])
+        self.assertFalse(os.path.exists(
+            os.path.join(self.releases, name, "bhkit", "manifest.json")))
+
+    def test_build_ignores_gitignored_files(self):
+        """Inside a git work tree only tracked files are sealed: an ignored
+        .secret never reaches the release and does not perturb the id."""
+        if not GIT:
+            if REQUIRED:
+                self.fail("BHKIT_REQUIRE_INSTALLER_TESTS=1 but git is "
+                          "unavailable")
+            self.skipTest("requires git")
+        src = self._src("0.6.0rc1")
+        _write(os.path.join(src, ".gitignore"), ".secret\n")
+        _git(src, "init", "-q")
+        _git(src, "add", "-A")
+        secret = os.path.join(src, "bhkit", ".secret")
+        _write(secret, "hunter2\n")
+        self.build("-SourceDir", src)
+        (name,) = _release_dirs(self.releases)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.releases, name, "bhkit", ".secret")))
+        # a build without the ignored file produces the very same release
+        os.remove(secret)
+        r = self.build("-SourceDir", src)
+        self.assertIn("no-op: identical content", r.stdout)
+        self.assertEqual(_release_dirs(self.releases), [name])
+
+    def test_build_without_git_warns_fallback(self):
+        """A SourceDir outside any git work tree still builds but announces
+        the all-files fallback copy."""
+        src = self._src("0.6.0rc1")
+        r = self.build("-SourceDir", src)
+        self.assertIn("not a git work tree", r.stdout + r.stderr)
+        self.assertEqual(len(_release_dirs(self.releases)), 1)
+
+    def test_build_seals_non_ascii_tracked_files(self):
+        """git ls-files -z emits UTF-8: a tracked non-ASCII filename must
+        decode correctly and be sealed (PS 5.1 code-page decoding garbles
+        it into a path Test-Path silently drops)."""
+        if not GIT:
+            if REQUIRED:
+                self.fail("BHKIT_REQUIRE_INSTALLER_TESTS=1 but git is "
+                          "unavailable")
+            self.skipTest("requires git")
+        src = self._src("0.6.0rc1")
+        _git(src, "init", "-q")
+        fname = "mô-đun-ưu.py"
+        _write(os.path.join(src, "bhkit", fname), "X = 1\n")
+        _git(src, "add", "-A")
+        self.build("-SourceDir", src)
+        (rid,) = _release_dirs(self.releases)
+        rel_pkg = os.path.join(self.releases, rid, "bhkit")
+        self.assertTrue(os.path.isfile(os.path.join(rel_pkg, fname)))
+        pins = json.loads(_read(self.pins))["pins"]
+        self.assertEqual(pins[0]["tree_hash"], _tree_hash(rel_pkg))
 
 
 class RollbackModeTests(InstallerCase):
