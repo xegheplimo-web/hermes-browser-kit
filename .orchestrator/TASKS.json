@@ -378,7 +378,7 @@
       "id": "T-219b",
       "title": "M4-E2: release 0.6.0 qua duong ong atomic deploy + regression 9/9 x2",
       "agent": "hermes",
-      "status": "queued",
+      "status": "blocked",
       "scope": [
         "scripts/install-bhkit.ps1",
         "bootstrap/**",
@@ -389,7 +389,7 @@
         "T-217",
         "T-219a"
       ],
-      "notes": "D-017/D-019: sau khi 219a xong + drill rollback PASS → drain 0.5.0 → deploy B (lease+action_guard) duoi dang 0.6.0-rc1 qua duong ong atomic deploy. Release 0.6.0 chi sau khi gate C (D-018) dat."
+      "notes": "D-052 (2026-11-16): FREEZE. Drill thuc nghiem chung minh installer hien tai archive legacy 0.5.0 roi Remove-Item + build lai ngay trong cung lan chay (exit 0), va chay lai cung version khi version khac active se pha release previous. Da du dieu kien ky thuat (T-226 merged 8176185). Con lai: cua so bao tri de migrate production + soak. Chi mo lai khi: (1) tach mode MigrateLegacy/Build/Rollback, (2) danh tinh release = tree hash thay vi version, (3) test immutability do tren e652d4c, (4) repo bump 0.6.0rc1. Chi tiet: docs/BROWSER-KIT-OPEN-ANALYSIS-2026-11-16-R8.md phu luc R8.1. | goc: D-017/D-019: sau khi 219a xong + drill rollback PASS → drain 0.5.0 → deploy B (lease+action_guard) duoi dang 0.6.0-rc1 qua duong ong atomic deploy. Release 0.6.0 chi sau khi gate C (D-018) dat."
     },
     {
       "id": "T-221",
@@ -464,6 +464,22 @@
         "T-216"
       ],
       "notes": "D-046 #7: vision = gioi han pham vi lane, khong phai tinh nang thieu (da co hit-test elementFromPoint T-213, shadow DOM, canvas, same-origin frame). Con thai thiet: cross-origin iframe + khong co postcondition → phai tra AMBIGUOUS_OUTCOME (khong duoc mac dinh OK); screenshot moi action khong idempotent de audit sau nay. Bat bien: sau AMBIGUOUS tren action khong idempotent → khong bao gio tu retry, dung va escalate."
+    },
+    {
+      "id": "T-226",
+      "title": "Installer: content-hash release identity + MigrateLegacy/Build/Rollback (D-052)",
+      "agent": "devin",
+      "status": "done",
+      "scope": [
+        "scripts/install-bhkit.ps1",
+        "tests/test_installer_immutability.py",
+        "tests/fixtures/legacy-0.5.0/**",
+        "docs/KIT.md"
+      ],
+      "deps": [
+        "T-219a"
+      ],
+      "notes": "PR #1 merged squash 8176185 (2026-11-16). 40/40 tests; 5 regression tests red tren a5f5a4b; drill A/B/C pass. Con lai: production migrate trong cua so bao tri."
     }
   ],
   "backlog": [
