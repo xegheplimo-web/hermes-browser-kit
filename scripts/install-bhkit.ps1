@@ -257,6 +257,14 @@ function Invoke-AtomicFlip([string]$staged, [string]$current) {
   return $false
 }
 
+function Invoke-FaultPoint([string]$name) {
+  # TEST-ONLY. BHKIT_TEST_FAULT_AFTER=<name> makes the installer fail hard
+  # at a named point to exercise crash recovery. No effect when unset.
+  if ($env:BHKIT_TEST_FAULT_AFTER -eq $name) {
+    throw "fault injection at '$name' (BHKIT_TEST_FAULT_AFTER)"
+  }
+}
+
 function Invoke-Probe([string]$releaseDir, [string]$currentPath, [string]$label) {
   # NB: function-internal diagnostics go to Write-Host -- anything emitted via
   # Write-Output would join the return array and make even $false truthy.
@@ -696,6 +704,7 @@ if ($Mode -eq 'Build') {
       }
       Write-ReleaseManifest $staging $Version $newId $srcHash
       [System.IO.Directory]::Move($staging, $ReleaseDir)
+      Invoke-FaultPoint 'build.after-seal'
       $sealed = Get-TreeHash (Join-Path $ReleaseDir 'bhkit')
       if ($sealed -ne $srcHash) {
         throw "sealed release hash drift ($sealed != $srcHash) at $ReleaseDir."
@@ -743,6 +752,7 @@ if ($Mode -eq 'Build') {
       [System.IO.File]::WriteAllText($InitPath, $SHIM, (New-Object System.Text.UTF8Encoding($false)))
       Write-Output "wrote shim __init__.py"
     }
+    Invoke-FaultPoint 'build.before-flip'
     if (-not (Invoke-AtomicFlip $staged $CurrentFile)) {
       # The pointer was NOT flipped -- staged file left for diagnosis; state unchanged.
       if (-not $initWasShim -and $null -ne $prevInitContent) {
@@ -751,6 +761,7 @@ if ($Mode -eq 'Build') {
       throw "atomic flip FAILED (reader held current.json open) -- deploy aborted, previous pointer intact."
     }
     Write-Output "flipped current.json -> $newId"
+    Invoke-FaultPoint 'build.after-flip'
     if (-not (Invoke-ReleaseProbe $ReleaseDir $CurrentFile $Version $srcHash $probeOrigin 'active')) {
       Restore-PreviousState $initWasShim $prevInitContent $prevCurrentContent $hadCurrent
       throw "POST-FLIP PROBE FAILED -- rolled current.json back to the previous release."
@@ -767,6 +778,14 @@ elseif ($Mode -eq 'MigrateLegacy') {
   $InitPath = Join-Path $TargetDir '__init__.py'
   if (-not (Test-Path -LiteralPath $InitPath -PathType Leaf)) {
     throw "MigrateLegacy: no flat install at '$TargetDir' (missing __init__.py)."
+  }
+  # A kill between the flip and the pre-shim rename leaves a valid pointer
+  # inside the still-flat dir. It is an artifact of the interrupted migrate,
+  # not a shim install: drop pointer/staging files before deciding.
+  $strayPtr = @(Get-ChildItem -LiteralPath $TargetDir -File -Filter 'current.json*' -ErrorAction SilentlyContinue)
+  if ($strayPtr -and ((Get-Content -LiteralPath $InitPath -Raw -Encoding UTF8) -notmatch 'bhkit shim')) {
+    Write-Warning "removing stranded migrate pointer from flat dir (interrupted run)"
+    foreach ($p in $strayPtr) { Remove-Staging $p.FullName }
   }
   if (Test-Path -LiteralPath $CurrentFile -PathType Leaf) {
     throw "MigrateLegacy: '$CurrentFile' exists -- target is already a shim install."
@@ -820,6 +839,7 @@ elseif ($Mode -eq 'MigrateLegacy') {
       Remove-Staging $staging
       throw "staging copy drifted ($H2 != $H) -- aborting before move."
     }
+    Invoke-FaultPoint 'migrate.after-copy'
     [System.IO.Directory]::Move($staging, $dest)
     $H3 = Get-TreeHash (Join-Path $dest 'bhkit')
     if ($H3 -ne $H) {
@@ -850,12 +870,14 @@ elseif ($Mode -eq 'MigrateLegacy') {
   }
 
   # flip current.json atomically (in the still-intact flat dir)
+  Invoke-FaultPoint 'migrate.before-flip'
   $staged = "$CurrentFile.staged"
   $relPointer = Write-CurrentStaged $staged $oldVer $rid $dest $H
   Write-Output "staged candidate pointer -> $relPointer"
   if (-not (Invoke-AtomicFlip $staged $CurrentFile)) {
     throw "atomic flip FAILED -- migrate aborted, flat install untouched."
   }
+  Invoke-FaultPoint 'migrate.after-flip'
 
   # rename the old flat dir aside -- KEPT, never deleted
   $preShim = Join-Path $LibDir "bhkit.pre-shim-$ts"

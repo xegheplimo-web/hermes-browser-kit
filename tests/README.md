@@ -172,3 +172,19 @@ a Linux CI run does not exercise the three modes at all. On Windows set
 `BHKIT_REQUIRE_INSTALLER_TESTS=1` so a skip counts as a failure instead of
 silently passing. `BHKIT_INSTALLER_PS1=<path>` overrides the installer under
 test (used to prove the suite goes red against the pre-T-226 installer).
+
+`tests/test_installer_kill.py` (T-228) is the hard-kill suite: the installer
+carries a TEST-ONLY `Invoke-FaultPoint` hook — `BHKIT_TEST_FAULT_AFTER=<name>`
+makes it die mid-write as if the machine lost power. Six named points cover
+every write boundary (`migrate.after-copy|before-flip|after-flip`,
+`build.after-seal|before-flip|after-flip`); each case asserts the
+single-source-of-truth invariant after the kill, then re-runs without the
+env var and asserts convergence. `migrate.after-flip` is the one window
+where a rerun used to dead-end (a stranded `current.json` inside the flat
+dir made every mode refuse): MigrateLegacy now treats `current.json*`
+under a non-shim `__init__.py` as an interrupted-run artifact — warns and
+drops it via `Remove-Staging`, then converges on the sealed release; a
+real shim install is still refused as before. To see the suite go red,
+point `BHKIT_INSTALLER_PS1` at the pre-hook script
+(`git show 34e47d4:scripts/install-bhkit.ps1`) — the env var is then a no-op
+and every case fails its "must die" assert.
