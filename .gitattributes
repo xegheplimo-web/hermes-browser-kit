@@ -2,3 +2,6 @@
 # Vendored skills are a byte-exact lock: never normalise line endings, or a
 # checkout/restore would no longer match .orchestrator/skill-lock.json.
 skills/** -text
+# Release identity is the tree hash of these bytes: autocrlf must not change
+# hashes per machine (D-052).
+kit/bhkit/** -text

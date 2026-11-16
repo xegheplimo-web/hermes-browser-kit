@@ -293,17 +293,62 @@ invalid → `ImportError` — no silent fallback to any release dir. A release d
 is **read-only after the flip**: deploy a new version, never patch in place
 (the manifest hashes would no longer match).
 
-**Deploy.** `scripts\install-bhkit.ps1` builds
-`bhkit-releases\<version>\` + manifest, stages a candidate pointer, probes the
-candidate, writes the shim, then flips `current.json` atomically
-(`File.Replace`/`File.Move`, bounded backoff on Windows reader locks — if it
-still fails, it FAILS and does not flip). A post-flip probe of the active
-release runs too; on failure the pointer/shim are rolled back. `-FlipTo
-<version>` re-points at an existing release (rollback deploy). Keep ≥2
-releases (`-KeepReleases`); GC consults the registry first — a release with a
-live registered pid is never deleted. A legacy flat `bhkit\` install is
-archived into `bhkit-releases\` before the first flip. `-ReleasesDir` /
-`-CurrentFile` / `-Version` / `-PythonExe` redirect everything for tests.
+**Deploy (T-226, D-052: content-hash identity + 3 modes).** Release identity
+is the *tree hash* of the package — version is only a label. Release dirs are
+`bhkit-releases\<version>+<h8>` (built) or `<version>+legacy.<h8>` (archived
+flat installs), where `h8` is the first 8 chars of the canonical tree hash:
+
+> walk `<release>\bhkit\**`, skip `__pycache__\`, `*.pyc`, `manifest.json`;
+> one `<relpath> <sha256>` line per file (`/` separators, relpath relative to
+> the package dir, sha lowercase hex), lines sorted by path ordinal, joined
+> with `\n`, sha256 of the UTF-8 bytes.
+
+The verifier always recomputes from disk; `manifest.json` is provenance, never
+proof. `kit/bhkit/**` is `-text` in `.gitattributes` so autocrlf cannot change
+hashes per machine.
+
+```
+install-bhkit.ps1 -Mode Build          [-Version X] [-AllowDirty]
+install-bhkit.ps1 -Mode MigrateLegacy  [-ExpectedHash <hex64>] [-LegacyId <id>] [-Force]
+install-bhkit.ps1 -Mode Rollback       -ReleaseId <id>     # -FlipTo <id> is an alias
+```
+
+- **Build** (default; keeps `-SourceDir` `-TargetDir` `-ReleasesDir`
+  `-CurrentFile` `-WorkDir` `-PythonExe` `-KeepReleases` `-FlipTo`) requires a
+  clean worktree unless `-AllowDirty` (`source_commit` = `git rev-parse HEAD`
+  goes into the pin). Builds into `bhkit-releases\.staging-<ts>`, seals,
+  `[IO.Directory]::Move`s to `<version>+<h8>`. If a release for that version
+  already exists: identical tree hash → `no-op: identical content` exit 0;
+  different hash → throw (the existing dir is never touched). Then candidate
+  probe → atomic flip (`File.Replace`/`File.Move`, bounded backoff on reader
+  locks — failure = NO flip) → active probe → GC.
+- **MigrateLegacy** archives a flat `bhkit\` install: refuses when the target
+  is already a shim; hashes the live dir (`-ExpectedHash` must match when
+  given); copies to `.staging-<ts>\bhkit` → re-hash → move to
+  `<version>+legacy.<h8>` → re-hash → pin `origin:"legacy"`; refuses to flip
+  while the lease registry reports a live pid holding the old dir (no
+  registry → requires `-Force`); flips `current.json`, renames the flat dir
+  to `bhkit.pre-shim-<ts>` (**kept**, never deleted), writes the shim, and
+  probes via an installer-owned `python -c` (`bhkit.__version__`,
+  `bhkit.__file__` under the release, tree hash) — the release's `probe.py`
+  is never executed for a legacy archive.
+- **Rollback** takes an opaque `-ReleaseId` (never cast to a version), refuses
+  when the pin is missing or the on-disk tree hash differs from the pin, then
+  flips `current.json` and probes. No build, no delete.
+
+**Pins.** `<lib>\bhkit-pins.json` (outside `bhkit-releases\`, atomic write):
+`{"schema":1,"pins":[{release_id,version,tree_hash,source_commit,origin,
+created_at}]}` with `origin` = `build|legacy`. Build/MigrateLegacy write a
+pin after the release is sealed and hashed; Rollback refuses unpinned or
+hash-mismatched releases.
+
+**Immutability + GC.** A sealed release dir is immutable: nothing rewrites
+it, and the only deletion path is `Remove-Release` inside GC (every
+`Remove-Item` in the script sits inside `Remove-Release`/`Remove-Staging`).
+GC keeps ≥ `max(2, -KeepReleases)` and refuses the active release, the
+previous release (rollback target), every pinned release, and any release
+with a live registered pid — when a release has no `lease.py` it fails closed
+and is kept.
 
 **Probe** (`bhkit.probe`, stdlib only — runs as `python -m bhkit.probe` or
 `python kit\bhkit\probe.py`). Exit 0 = release safe to activate; non-zero on

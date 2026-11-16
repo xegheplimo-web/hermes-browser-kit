@@ -147,7 +147,7 @@ class EnvCase(unittest.TestCase):
 class ProbeTests(EnvCase):
     """The probe: PASS on good candidates, FAIL (non-zero) on broken ones."""
 
-    def _layout(self, version="0.5.0", drop=()):
+    def _layout(self, version="0.6.0rc1", drop=()):
         lib = self.lib()
         rel = os.path.join(lib, "bhkit-releases", version)
         build_release(rel, version, drop=drop)
@@ -159,7 +159,7 @@ class ProbeTests(EnvCase):
         lib, rel, cur = self._layout()
         r = self.run_probe("--release-dir", rel, "--current", cur)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("PROBE PASS bhkit 0.5.0", r.stdout)
+        self.assertIn("PROBE PASS bhkit 0.6.0rc1", r.stdout)
 
     def test_probe_derives_current_from_own_location(self):
         lib, rel, cur = self._layout()
@@ -210,7 +210,7 @@ class ProbeTests(EnvCase):
         self.assertIn("missing release dir", r.stdout)
 
     def test_probe_fail_version_mismatch(self):
-        lib, rel, cur = self._layout(version="0.5.0")
+        lib, rel, cur = self._layout(version="0.6.0rc1")
         # keep manifest+current consistent so check 3 (release __version__)
         # is what fires
         man = os.path.join(rel, "manifest.json")
@@ -223,7 +223,7 @@ class ProbeTests(EnvCase):
         self.assertIn("__version__", r.stdout)
 
     def test_probe_fail_release_dir_disagrees(self):
-        lib, rel, cur = self._layout(version="0.5.0")
+        lib, rel, cur = self._layout(version="0.6.0rc1")
         other = os.path.join(lib, "bhkit-releases", "0.9.9")
         build_release(other, "0.9.9")
         r = self.run_probe("--release-dir", other, "--current", cur)
@@ -469,7 +469,7 @@ class InstallerTests(EnvCase):
         env = os.environ.copy()
         env["BH_PYTHON"] = sys.executable
         cmd = [PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", PS1,
-               "-TargetDir", self.libdir] + list(extra)
+               "-TargetDir", self.libdir, "-AllowDirty"] + list(extra)
         r = subprocess.run(cmd, capture_output=True, text=True, env=env,
                            timeout=180)
         self._last = r
@@ -487,7 +487,7 @@ class InstallerTests(EnvCase):
                 shutil.copy(os.path.join(BHKIT_SRC, fn), os.path.join(src, fn))
         init = os.path.join(src, "__init__.py")
         content = _read(init).replace(
-            '__version__ = "0.5.0"', '__version__ = "%s"' % version)
+            '__version__ = "0.6.0rc1"', '__version__ = "%s"' % version)
         with open(init, "w") as f:
             f.write(content)
         return os.path.dirname(src)
@@ -499,11 +499,17 @@ class InstallerTests(EnvCase):
                            capture_output=True, text=True)
         return r
 
+    def _release_named(self, prefix):
+        return [d for d in os.listdir(self.releases) if d.startswith(prefix)]
+
     def test_install_happy_path_and_shim_import(self):
         r = self.run_install()
         cur = json.loads(_read(os.path.join(self.libdir, "current.json")))
-        self.assertEqual(cur["version"], "0.5.0")
-        rel = os.path.join(self.releases, "0.5.0")
+        self.assertEqual(cur["version"], "0.6.0rc1")
+        # T-226: release dirs are named <version>+<hash-prefix>
+        rels = self._release_named("0.6.0rc1+")
+        self.assertEqual(len(rels), 1, os.listdir(self.releases))
+        rel = os.path.join(self.releases, rels[0])
         self.assertTrue(os.path.isfile(os.path.join(rel, "manifest.json")))
         self.assertTrue(os.path.isfile(os.path.join(rel, "bhkit", "probe.py")))
         shim = _read(os.path.join(self.libdir, "__init__.py"))
@@ -513,17 +519,17 @@ class InstallerTests(EnvCase):
         self.assertIn("probe[active]: PROBE PASS", r.stdout)
         # the shim resolves the release
         ri = self._imported_version()
-        self.assertEqual(ri.stdout.strip(), "0.5.0", ri.stderr)
+        self.assertEqual(ri.stdout.strip(), "0.6.0rc1", ri.stderr)
 
     def test_second_deploy_flip_and_old_release_kept(self):
         self.run_install()
-        self.run_install("-SourceDir", self._src("0.6.0-rc1"))
+        self.run_install("-SourceDir", self._src("0.7.0-rc1"))
         cur = json.loads(_read(os.path.join(self.libdir, "current.json")))
-        self.assertEqual(cur["version"], "0.6.0-rc1")
+        self.assertEqual(cur["version"], "0.7.0-rc1")
         ri = self._imported_version()
-        self.assertEqual(ri.stdout.strip(), "0.6.0-rc1", ri.stderr)
-        self.assertTrue(os.path.isdir(os.path.join(self.releases, "0.5.0")))
-        self.assertTrue(os.path.isdir(os.path.join(self.releases, "0.6.0-rc1")))
+        self.assertEqual(ri.stdout.strip(), "0.7.0-rc1", ri.stderr)
+        self.assertEqual(len(self._release_named("0.6.0rc1+")), 1)
+        self.assertEqual(len(self._release_named("0.7.0-rc1+")), 1)
 
     def test_candidate_probe_failure_blocks_flip(self):
         self.run_install()  # v1 live
@@ -535,13 +541,13 @@ class InstallerTests(EnvCase):
         init = os.path.join(bad_src, "__init__.py")
         with open(init, "w") as f:
             f.write(_read(os.path.join(BHKIT_SRC, "__init__.py")).replace(
-                '__version__ = "0.5.0"', '__version__ = "9.9.9-bad"'))
+                '__version__ = "0.6.0rc1"', '__version__ = "9.9.9-bad"'))
         r = self.run_install("-SourceDir", os.path.dirname(bad_src), expect=None)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("CANDIDATE PROBE FAILED", r.stdout + r.stderr)
         # the flip never happened
         cur = json.loads(_read(os.path.join(self.libdir, "current.json")))
-        self.assertEqual(cur["version"], "0.5.0")
+        self.assertEqual(cur["version"], "0.6.0rc1")
 
     def test_midflip_garbage_staged_isolated(self):
         self.run_install()
@@ -555,8 +561,8 @@ class InstallerTests(EnvCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertEqual(_read(cur), before)
         # and the next deploy overwrites the garbage staged file cleanly
-        self.run_install("-SourceDir", self._src("0.6.0-rc1"))
-        self.assertEqual(json.loads(_read(cur))["version"], "0.6.0-rc1")
+        self.run_install("-SourceDir", self._src("0.7.0-rc1"))
+        self.assertEqual(json.loads(_read(cur))["version"], "0.7.0-rc1")
 
     def test_locked_reader_flip_fails_current_stays_valid(self):
         self.run_install()
@@ -571,7 +577,7 @@ class InstallerTests(EnvCase):
             str(cur), GENERIC_READ, FILE_SHARE_RW, None, 3, 0, None)
         self.assertNotEqual(h, -1)
         try:
-            r = self.run_install("-SourceDir", self._src("0.6.0-rc1"),
+            r = self.run_install("-SourceDir", self._src("0.7.0-rc1"),
                                  expect=None)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("atomic flip FAILED", r.stdout + r.stderr)
@@ -580,22 +586,27 @@ class InstallerTests(EnvCase):
         self.assertEqual(_read(cur), before)
 
     def test_gc_refuses_release_with_live_pid(self):
-        self.run_install()                                        # 0.5.0
-        self.run_install("-SourceDir", self._src("0.5.1-t"))      # 0.5.1-t
+        # T-226: installer-created releases are pinned and never GC'd; the GC
+        # only ever removes UNPINNED foreign dirs, and even those only when no
+        # live pid uses them. Simulate two unpinned releases (e.g. left by the
+        # old installer): one with a live pid, one without.
+        self.run_install()                                        # 0.6.0rc1+hh
+        rel_old = os.path.join(self.releases, "0.5.0")
+        rel_dead = os.path.join(self.releases, "0.5.1-t")
+        build_release(rel_old, "0.5.0")
+        build_release(rel_dead, "0.5.1-t")
         # register OUR (live) pid on the oldest release via its lease.py
         lease_mod = _spec_load(
-            os.path.join(self.releases, "0.5.0", "bhkit", "lease.py"),
-            "lease_gc_test")
-        old = lease_mod.registry_register(
-            version="0.5.0",
-            release_dir=os.path.join(self.releases, "0.5.0"))
+            os.path.join(rel_old, "bhkit", "lease.py"), "lease_gc_test")
+        old = lease_mod.registry_register(version="0.5.0",
+                                          release_dir=rel_old)
         self.assertTrue(old["ok"])
-        self.run_install("-SourceDir", self._src("0.5.2-t"))      # 0.5.2-t
+        self.run_install("-SourceDir", self._src("0.5.2-t"))
         left = sorted(os.listdir(self.releases))
         self.assertIn("0.5.0", left)   # live pid -> protected
-        self.assertIn("0.5.2-t", left) # active -> protected
-        self.assertNotIn("0.5.1-t", left)  # oldest non-live -> gc'd
-        self.assertGreaterEqual(len(left), 2)
+        self.assertEqual(len(self._release_named("0.5.2-t+")), 1)  # active+pinned
+        self.assertEqual(len(self._release_named("0.6.0rc1+")), 1)  # pinned
+        self.assertNotIn("0.5.1-t", left)  # unpinned, no live pid -> gc'd
         self.assertIn("keep release 0.5.0", self._last.stdout)
 
     def test_legacy_flat_install_archived(self):
@@ -609,19 +620,34 @@ class InstallerTests(EnvCase):
                 os.makedirs(self.libdir, exist_ok=True)
                 shutil.copy(os.path.join(BHKIT_SRC, fn),
                             os.path.join(self.libdir, fn))
-        self.run_install("-SourceDir", self._src("0.6.0-rc1"))
+        init = os.path.join(self.libdir, "__init__.py")
+        _write(init, _read(init).replace(
+            '__version__ = "0.6.0rc1"', '__version__ = "0.5.0"'))
+        # T-226: archiving a flat install is an explicit mode, not a side
+        # effect of Build; with no lease registry to drain-check, -Force is
+        # required.
+        self.run_install("-Mode", "MigrateLegacy", "-Force")
         cur = json.loads(_read(os.path.join(self.libdir, "current.json")))
-        self.assertEqual(cur["version"], "0.6.0-rc1")
-        # old flat package was archived as a release with a manifest
-        old_rel = os.path.join(self.releases, "0.5.0")
-        self.assertTrue(os.path.isfile(os.path.join(old_rel, "manifest.json")))
+        self.assertEqual(cur["version"], "0.5.0")
+        # old flat package was archived as a legacy release
+        legacy = self._release_named("0.5.0+legacy.")
+        self.assertEqual(len(legacy), 1, os.listdir(self.releases))
+        old_rel = os.path.join(self.releases, legacy[0])
         self.assertTrue(os.path.isfile(
             os.path.join(old_rel, "bhkit", "__init__.py")))
+        # the flat dir was renamed aside, not deleted
+        pre = [d for d in os.listdir(os.path.dirname(self.libdir))
+               if d.startswith("bhkit.pre-shim-")]
+        self.assertEqual(len(pre), 1)
+        # a normal Build now deploys the next release on top
+        self.run_install("-SourceDir", self._src("0.7.0-rc1"))
+        cur = json.loads(_read(os.path.join(self.libdir, "current.json")))
+        self.assertEqual(cur["version"], "0.7.0-rc1")
         # lib/bhkit now holds ONLY shim + current.json
         left = set(os.listdir(self.libdir))
         self.assertEqual(left, {"__init__.py", "current.json"})
         ri = self._imported_version()
-        self.assertEqual(ri.stdout.strip(), "0.6.0-rc1", ri.stderr)
+        self.assertEqual(ri.stdout.strip(), "0.7.0-rc1", ri.stderr)
 
     def test_shim_refuses_missing_and_invalid_current(self):
         self.run_install()
