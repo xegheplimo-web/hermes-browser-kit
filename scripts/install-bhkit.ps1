@@ -78,6 +78,15 @@ function Get-ActiveReleaseDir {
   } catch { return $null }
 }
 
+function Get-ActiveReleaseId {
+  if (-not (Test-Path -LiteralPath $CurrentFile -PathType Leaf)) { return $null }
+  try {
+    $rid = [string]((Get-Content -LiteralPath $CurrentFile -Raw -Encoding UTF8 | ConvertFrom-Json).release_id)
+    if (-not $rid) { return $null }
+    return $rid
+  } catch { return $null }
+}
+
 function Get-TreeHash([string]$packageDir) {
   # CANONICAL tree hash (D-052). $packageDir is the bhkit package dir
   # (<release>\bhkit for a release, <TargetDir> for a flat install).
@@ -184,7 +193,15 @@ function Invoke-Probe([string]$releaseDir, [string]$currentPath, [string]$label)
     Write-Host "PROBE FAIL [$label]: probe.py missing at $probe"
     return $false
   }
-  $out = & $script:PyExe $probe --release-dir $releaseDir --current $currentPath 2>&1
+  try {
+    $out = & $script:PyExe $probe --release-dir $releaseDir --current $currentPath 2>&1
+  } catch {
+    # native stderr under $ErrorActionPreference='Stop' throws
+    # NativeCommandError (PS 5.1): a crashed probe is a FAILED probe, not a
+    # script abort that would skip the post-flip restore.
+    Write-Host "probe[$label]: probe crashed: $($_.Exception.Message)"
+    return $false
+  }
   foreach ($line in $out) { Write-Host "probe[$label]: $line" }
   return ($LASTEXITCODE -eq 0)
 }
@@ -235,17 +252,26 @@ function Invoke-LegacyProbe([string]$releaseDir, [string]$expectVersion, [string
   # -c sets PYTHONPATH to the release dir and asserts bhkit.__version__,
   # bhkit.__file__ under the release, and the canonical tree hash. The
   # release's own probe.py is NEVER executed for a legacy archive.
-  $out = & $script:PyExe -B -c $script:LegacyProbePy $releaseDir $expectVersion $expectHash 2>&1
+  try {
+    $out = & $script:PyExe -B -c $script:LegacyProbePy $releaseDir $expectVersion $expectHash 2>&1
+  } catch {
+    # a crashed probe is a FAILED probe (see Invoke-Probe)
+    Write-Host "probe[$label]: legacy probe crashed: $($_.Exception.Message)"
+    return $false
+  }
   foreach ($line in $out) { Write-Host "probe[$label]: $line" }
   return ($LASTEXITCODE -eq 0)
 }
 
-function Invoke-ReleaseProbe([string]$releaseDir, [string]$currentPath, [string]$expectVersion, [string]$expectHash, [string]$label) {
-  $probe = Join-Path $releaseDir 'bhkit\probe.py'
-  if (Test-Path -LiteralPath $probe -PathType Leaf) {
-    return Invoke-Probe $releaseDir $currentPath $label
+function Invoke-ReleaseProbe([string]$releaseDir, [string]$currentPath, [string]$expectVersion, [string]$expectHash, [string]$origin, [string]$label) {
+  # Probe selection is by release ORIGIN, never by file presence: 'legacy'
+  # uses the installer-owned probe (the release's own probe.py is NEVER
+  # executed for a legacy archive, even when it happens to ship one);
+  # 'build' uses the release's own probe.py.
+  if ($origin -eq 'legacy') {
+    return Invoke-LegacyProbe $releaseDir $expectVersion $expectHash $label
   }
-  return Invoke-LegacyProbe $releaseDir $expectVersion $expectHash $label
+  return Invoke-Probe $releaseDir $currentPath $label
 }
 
 function Restore-PreviousState([bool]$initWasShim, $prevInit, $prevCur, [bool]$hadCur) {
@@ -270,6 +296,22 @@ function Restore-PreviousState([bool]$initWasShim, $prevInit, $prevCur, [bool]$h
       [System.IO.File]::WriteAllText((Join-Path $TargetDir '__init__.py'),
         $prevInit, (New-Object System.Text.UTF8Encoding($false)))
     } catch { Write-Host "rollback WARNING: could not restore __init__.py: $_" }
+  }
+}
+
+function Clear-MigrateArtifacts([string]$flatDir, [string]$shimDir) {
+  # MigrateLegacy post-flip failure cleanup: delete every pointer artifact
+  # this run created, BEFORE the flat dir is moved back. A stray current.json
+  # inside the restored flat install would make the next MigrateLegacy refuse
+  # it as "already a shim install", and the abandoned *.failed-shim-* dir
+  # must not carry a live pointer. Deletions go through Remove-Staging.
+  foreach ($p in @("$CurrentFile", "$CurrentFile.staged", "$CurrentFile.bak")) {
+    if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Staging $p }
+  }
+  foreach ($d in @($flatDir, $shimDir)) {
+    if (-not $d -or -not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+    Get-ChildItem -LiteralPath $d -File -Filter 'current.json*' -ErrorAction SilentlyContinue |
+      ForEach-Object { Remove-Staging $_.FullName }
   }
 }
 
@@ -497,12 +539,17 @@ if ($Mode -eq 'Build') {
   # identity = tree hash of the package content (version is only a label)
   $srcHash = Get-TreeHash $SourceBhkit
   $newId = "$Version+$($srcHash.Substring(0, 8))"
+  $ReleaseDir = Join-Path $ReleasesDir $newId
 
   # content-identity check: same version already deployed?
-  #   same tree_hash  -> no-op (no writes)
-  #   different hash  -> throw; the existing release is never touched
+  #   identical + ACTIVE      -> no-op (no writes)
+  #   identical + not active  -> reactivate the existing release (no rebuild)
+  #   different               -> throw; the existing release is never touched
+  $skipDeploy = $false
+  $needSeal = $true
+  $probeOrigin = 'build'
   if (Test-Path -LiteralPath $ReleasesDir -PathType Container) {
-    $found = $false
+    $match = $null
     $conflict = $null
     foreach ($d in (Get-ChildItem -LiteralPath $ReleasesDir -Directory |
         Where-Object { $_.Name.StartsWith("$Version+") })) {
@@ -510,93 +557,128 @@ if ($Mode -eq 'Build') {
         throw "malformed release dir (no bhkit package): $($d.FullName)"
       }
       $eh = Get-TreeHash (Join-Path $d.FullName 'bhkit')
-      if ($eh -eq $srcHash) { $found = $true }
+      if ($eh -eq $srcHash) { $match = $d.Name }
       else { $conflict = ,($d.Name, $eh); break }
     }
-    if ($found) {
-      Write-Output "no-op: identical content"
-      exit 0
-    }
-    if ($conflict) {
+    if ($match) {
+      if ((Get-ActiveReleaseId) -eq $match) {
+        Write-Output "no-op: identical content"
+        $skipDeploy = $true
+      } else {
+        $newId = $match
+        $ReleaseDir = Join-Path $ReleasesDir $newId
+        $needSeal = $false
+        Write-Output "identical content already sealed as $newId -- reactivating (no rebuild)"
+      }
+    } elseif ($conflict) {
       throw "release for version '$Version' already exists with different content: '$($conflict[0])' hash $($conflict[1]) vs new $srcHash -- refusing to overwrite; bump __version__."
     }
   }
 
-  # snapshot previous state (probe-failure restore + GC 'previous' guard)
-  $hadInit = Test-Path -LiteralPath $InitPath -PathType Leaf
-  $prevInitContent = $null
-  $initWasShim = $false
-  if ($hadInit) {
-    $prevInitContent = Get-Content -LiteralPath $InitPath -Raw -Encoding UTF8
-    $initWasShim = ($prevInitContent -match 'bhkit shim')
-  }
-  $hadCurrent = Test-Path -LiteralPath $CurrentFile -PathType Leaf
-  $prevCurrentContent = $null
-  if ($hadCurrent) {
-    $prevCurrentContent = Get-Content -LiteralPath $CurrentFile -Raw -Encoding UTF8
-  }
-  $prevActiveDir = Get-ActiveReleaseDir
-
-  foreach ($d in @($LibDir, $ReleasesDir, $TargetDir)) {
-    if (-not (Test-Path -LiteralPath $d)) {
-      $null = New-Item -ItemType Directory -Path $d -Force
+  if (-not $skipDeploy) {
+    # snapshot previous state (probe-failure restore + GC 'previous' guard)
+    $hadInit = Test-Path -LiteralPath $InitPath -PathType Leaf
+    $prevInitContent = $null
+    $initWasShim = $false
+    if ($hadInit) {
+      $prevInitContent = Get-Content -LiteralPath $InitPath -Raw -Encoding UTF8
+      $initWasShim = ($prevInitContent -match 'bhkit shim')
     }
-  }
-  Get-ChildItem -LiteralPath $ReleasesDir -Directory -Filter '.staging-*' -ErrorAction SilentlyContinue |
-    ForEach-Object { Remove-Staging $_.FullName }
+    $hadCurrent = Test-Path -LiteralPath $CurrentFile -PathType Leaf
+    $prevCurrentContent = $null
+    if ($hadCurrent) {
+      $prevCurrentContent = Get-Content -LiteralPath $CurrentFile -Raw -Encoding UTF8
+    }
+    $prevActiveDir = Get-ActiveReleaseDir
 
-  Write-Output "deploying bhkit $Version -> $ReleasesDir\$newId (lib: $LibDir, python: $PythonExe, commit: $(if ($commit) { $commit } else { 'unrecorded' }))"
+    foreach ($d in @($LibDir, $ReleasesDir, $TargetDir)) {
+      if (-not (Test-Path -LiteralPath $d)) {
+        $null = New-Item -ItemType Directory -Path $d -Force
+      }
+    }
+    Get-ChildItem -LiteralPath $ReleasesDir -Directory -Filter '.staging-*' -ErrorAction SilentlyContinue |
+      ForEach-Object { Remove-Staging $_.FullName }
 
-  # build -> seal -> move -> re-verify -> pin
-  $ts = Get-Date -Format 'yyyyMMdd-HHmmssfff'
-  $staging = Join-Path $ReleasesDir ".staging-$ts-$PID"
-  $null = New-Item -ItemType Directory -Path (Join-Path $staging 'bhkit') -Force
-  $count = Copy-PackageFiles $SourceBhkit (Join-Path $staging 'bhkit')
-  $stageHash = Get-TreeHash (Join-Path $staging 'bhkit')
-  if ($stageHash -ne $srcHash) {
-    Remove-Staging $staging
-    throw "staging hash drift ($stageHash != $srcHash) -- aborting before seal."
-  }
-  Write-ReleaseManifest $staging $Version $newId $srcHash
-  $ReleaseDir = Join-Path $ReleasesDir $newId
-  [System.IO.Directory]::Move($staging, $ReleaseDir)
-  $sealed = Get-TreeHash (Join-Path $ReleaseDir 'bhkit')
-  if ($sealed -ne $srcHash) {
-    throw "sealed release hash drift ($sealed != $srcHash) at $ReleaseDir."
-  }
-  Add-ReleasePin $newId $Version $srcHash $commit 'build'
-  Write-Output "built release $newId ($count files + manifest) at $ReleaseDir"
+    Write-Output "deploying bhkit $Version -> $ReleaseDir (lib: $LibDir, python: $PythonExe, commit: $(if ($commit) { $commit } else { 'unrecorded' }))"
 
-  # stage pointer -> CANDIDATE probe -> shim -> atomic flip -> ACTIVE probe
-  $staged = "$CurrentFile.staged"
-  $relPointer = Write-CurrentStaged $staged $Version $newId $ReleaseDir $srcHash
-  Write-Output "staged candidate pointer -> $relPointer"
+    if ($needSeal) {
+      # build -> seal -> move -> re-verify -> pin
+      $ts = Get-Date -Format 'yyyyMMdd-HHmmssfff'
+      $staging = Join-Path $ReleasesDir ".staging-$ts-$PID"
+      $null = New-Item -ItemType Directory -Path (Join-Path $staging 'bhkit') -Force
+      $count = Copy-PackageFiles $SourceBhkit (Join-Path $staging 'bhkit')
+      $stageHash = Get-TreeHash (Join-Path $staging 'bhkit')
+      if ($stageHash -ne $srcHash) {
+        Remove-Staging $staging
+        throw "staging hash drift ($stageHash != $srcHash) -- aborting before seal."
+      }
+      Write-ReleaseManifest $staging $Version $newId $srcHash
+      [System.IO.Directory]::Move($staging, $ReleaseDir)
+      $sealed = Get-TreeHash (Join-Path $ReleaseDir 'bhkit')
+      if ($sealed -ne $srcHash) {
+        throw "sealed release hash drift ($sealed != $srcHash) at $ReleaseDir."
+      }
+      Add-ReleasePin $newId $Version $srcHash $commit 'build'
+      Write-Output "built release $newId ($count files + manifest) at $ReleaseDir"
+    } else {
+      # reactivation: the release dir already exists sealed -- make sure it
+      # is pinned (an unpinned dir cannot be verified on a later rollback)
+      # and probe by the pin's origin (a byte-identical legacy archive is
+      # still probed the legacy way).
+      $exPin = Read-Pins | Where-Object { $_.release_id -eq $newId } | Select-Object -First 1
+      if ($exPin) {
+        $probeOrigin = [string]$exPin.origin
+      } else {
+        $probeOrigin = if ($newId -like '*+legacy.*') { 'legacy' } else { 'build' }
+        Add-ReleasePin $newId $Version $srcHash $commit $probeOrigin
+      }
+      if ($probeOrigin -ne 'legacy') { $probeOrigin = 'build' }
+    }
 
-  if (-not (Invoke-ReleaseProbe $ReleaseDir $staged $Version $srcHash 'candidate')) {
+    # stage pointer -> CANDIDATE probe -> shim -> atomic flip -> ACTIVE probe
+    $staged = "$CurrentFile.staged"
+    $relPointer = Write-CurrentStaged $staged $Version $newId $ReleaseDir $srcHash
+    Write-Output "staged candidate pointer -> $relPointer"
+
+    # a deployable BUILD release must be able to verify and drain itself:
+    # probe.py (verify), lease.py (drain/registry), core.py (the kit). Missing
+    # payload = failed candidate. Legacy archives are exempt -- the
+    # installer-owned legacy probe verifies them instead.
+    if ($probeOrigin -eq 'build') {
+      foreach ($req in @('probe.py', 'lease.py', 'core.py')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $ReleaseDir "bhkit\$req") -PathType Leaf)) {
+          Remove-Staging $staged
+          throw "CANDIDATE PROBE FAILED for $newId -- release is missing '$req' (a deployable release must contain probe.py, lease.py and core.py); current.json NOT flipped."
+        }
+      }
+    }
+
+    if (-not (Invoke-ReleaseProbe $ReleaseDir $staged $Version $srcHash $probeOrigin 'candidate')) {
+      Remove-Staging $staged
+      throw "CANDIDATE PROBE FAILED for $newId -- current.json NOT flipped."
+    }
+    if (-not $initWasShim) {
+      [System.IO.File]::WriteAllText($InitPath, $SHIM, (New-Object System.Text.UTF8Encoding($false)))
+      Write-Output "wrote shim __init__.py"
+    }
+    if (-not (Invoke-AtomicFlip $staged $CurrentFile)) {
+      # The pointer was NOT flipped -- staged file left for diagnosis; state unchanged.
+      if (-not $initWasShim -and $null -ne $prevInitContent) {
+        [System.IO.File]::WriteAllText($InitPath, $prevInitContent, (New-Object System.Text.UTF8Encoding($false)))
+      }
+      throw "atomic flip FAILED (reader held current.json open) -- deploy aborted, previous pointer intact."
+    }
+    Write-Output "flipped current.json -> $newId"
+    if (-not (Invoke-ReleaseProbe $ReleaseDir $CurrentFile $Version $srcHash $probeOrigin 'active')) {
+      Restore-PreviousState $initWasShim $prevInitContent $prevCurrentContent $hadCurrent
+      throw "POST-FLIP PROBE FAILED -- rolled current.json back to the previous release."
+    }
+    Write-Output "active release verified: $newId"
+
+    Invoke-ReleaseGC ([System.IO.Path]::GetFullPath($ReleaseDir)) $prevActiveDir
     Remove-Staging $staged
-    throw "CANDIDATE PROBE FAILED for $newId -- current.json NOT flipped."
+    Write-Output "deployed $newId OK"
   }
-  if (-not $initWasShim) {
-    [System.IO.File]::WriteAllText($InitPath, $SHIM, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Output "wrote shim __init__.py"
-  }
-  if (-not (Invoke-AtomicFlip $staged $CurrentFile)) {
-    # The pointer was NOT flipped -- staged file left for diagnosis; state unchanged.
-    if (-not $initWasShim -and $null -ne $prevInitContent) {
-      [System.IO.File]::WriteAllText($InitPath, $prevInitContent, (New-Object System.Text.UTF8Encoding($false)))
-    }
-    throw "atomic flip FAILED (reader held current.json open) -- deploy aborted, previous pointer intact."
-  }
-  Write-Output "flipped current.json -> $newId"
-  if (-not (Invoke-ReleaseProbe $ReleaseDir $CurrentFile $Version $srcHash 'active')) {
-    Restore-PreviousState $initWasShim $prevInitContent $prevCurrentContent $hadCurrent
-    throw "POST-FLIP PROBE FAILED -- rolled current.json back to the previous release."
-  }
-  Write-Output "active release verified: $newId"
-
-  Invoke-ReleaseGC ([System.IO.Path]::GetFullPath($ReleaseDir)) $prevActiveDir
-  Remove-Staging $staged
-  Write-Output "deployed $newId OK"
 }
 # ==============================================================================
 elseif ($Mode -eq 'MigrateLegacy') {
@@ -699,14 +781,22 @@ elseif ($Mode -eq 'MigrateLegacy') {
   $null = New-Item -ItemType Directory -Path $TargetDir -Force
   [System.IO.File]::WriteAllText($InitPath, $SHIM, (New-Object System.Text.UTF8Encoding($false)))
   $null = Write-CurrentStaged $staged $oldVer $rid $dest $H
-  if (-not (Invoke-AtomicFlip $staged $CurrentFile)) {
+  $flip2ok = Invoke-AtomicFlip $staged $CurrentFile
+  # TEST-ONLY hook (BHKIT_TEST_FAIL_MIGRATE): simulate post-flip failures so
+  # the restore path can be exercised; never set outside tests.
+  if ($env:BHKIT_TEST_FAIL_MIGRATE -eq 'after-flip') { $flip2ok = $false }
+  if (-not $flip2ok) {
+    Clear-MigrateArtifacts $preShim $TargetDir
     [System.IO.Directory]::Move($TargetDir, "$TargetDir.failed-shim-$ts")
     [System.IO.Directory]::Move($preShim, $TargetDir)
     throw "shim flip FAILED -- restored the flat install at '$TargetDir'."
   }
 
   # installer-owned legacy probe: never run the release's own probe.py
-  if (-not (Invoke-LegacyProbe $dest $oldVer $H 'active')) {
+  $probeOk = Invoke-LegacyProbe $dest $oldVer $H 'active'
+  if ($env:BHKIT_TEST_FAIL_MIGRATE -eq 'probe') { $probeOk = $false }
+  if (-not $probeOk) {
+    Clear-MigrateArtifacts $preShim $TargetDir
     [System.IO.Directory]::Move($TargetDir, "$TargetDir.failed-shim-$ts")
     [System.IO.Directory]::Move($preShim, $TargetDir)
     throw "LEGACY PROBE FAILED post-flip -- restored the flat install at '$TargetDir'."
@@ -733,6 +823,8 @@ elseif ($Mode -eq 'Rollback') {
     throw "release '$ReleaseId' tree hash $disk != pinned $($pin.tree_hash) -- refusing to roll back to tampered content."
   }
   $ver = [string]$pin.version
+  $origin = [string]$pin.origin
+  if ($origin -ne 'legacy') { $origin = 'build' }
 
   $InitPath = Join-Path $TargetDir '__init__.py'
   $hadInit = Test-Path -LiteralPath $InitPath -PathType Leaf
@@ -770,7 +862,7 @@ elseif ($Mode -eq 'Rollback') {
     }
     throw "atomic flip FAILED (reader held current.json open) -- rollback aborted, previous pointer intact."
   }
-  if (-not (Invoke-ReleaseProbe $ReleaseDir $CurrentFile $ver $disk 'active')) {
+  if (-not (Invoke-ReleaseProbe $ReleaseDir $CurrentFile $ver $disk $origin 'active')) {
     Restore-PreviousState $initWasShim $prevInitContent $prevCurrentContent $hadCurrent
     throw "ROLLBACK PROBE FAILED -- previous pointer restored."
   }
@@ -806,6 +898,6 @@ if ($GlobalHelpers) {
   $content = Get-Content -LiteralPath $TemplatePath -Raw -Encoding UTF8
   $destPath = Join-Path $LibDir 'agent_helpers.py'
   $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-  [System.IO.File]::WriteAllText($destPath, $utf8NoBom)
+  [System.IO.File]::WriteAllText($destPath, $content, $utf8NoBom)
   Write-Output "wrote $destPath (global browser_exec bootstrap seed)"
 }

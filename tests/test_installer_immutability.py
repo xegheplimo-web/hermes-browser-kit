@@ -7,6 +7,10 @@ The installer under test is scripts/install-bhkit.ps1; BHKIT_INSTALLER_PS1
 overrides the path (point it at `git show main:scripts/install-bhkit.ps1`
 output — main has no -Mode parameter, so every case goes RED).
 
+BHKIT_TEST_FAIL_MIGRATE is a TEST-ONLY hook inside the installer:
+"after-flip" / "probe" force the two MigrateLegacy post-flip failure
+branches so the flat-restore path can be asserted. Never set outside tests.
+
 When BHKIT_REQUIRE_INSTALLER_TESTS=1 is set (Windows drill hosts) a skip is a
 failure — "skipped" must never masquerade as "tested".
 """
@@ -103,12 +107,14 @@ class InstallerCase(unittest.TestCase):
                           "powershell/Windows is unavailable")
             self.skipTest("requires Windows + powershell")
 
-    def run_install(self, *extra, expect=0):
+    def run_install(self, *extra, expect=0, extra_env=None):
         env = os.environ.copy()
         env["BH_PYTHON"] = sys.executable
         env["HERMES_HOME"] = os.path.join(self.tmp, "hermes-home")
         env["BH_LEASE_DB"] = os.path.join(env["HERMES_HOME"], "state",
                                           "bhkit-lease.sqlite")
+        if extra_env:
+            env.update(extra_env)
         cmd = [PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", PS1,
                "-TargetDir", self.libdir] + list(extra)
         r = subprocess.run(cmd, capture_output=True, text=True, env=env,
@@ -138,7 +144,7 @@ class InstallerCase(unittest.TestCase):
     def _src(self, version):
         """A -SourceDir copy of the repo kit with __version__ overridden."""
         src = os.path.join(self.tmp, "src-%s" % version, "bhkit")
-        os.makedirs(src)
+        os.makedirs(src, exist_ok=True)
         for fn in os.listdir(BHKIT_SRC):
             if fn.endswith(".py"):
                 shutil.copy(os.path.join(BHKIT_SRC, fn),
@@ -194,6 +200,36 @@ class MigrateLegacyModeTests(InstallerCase):
         self.assertEqual(pin[0]["origin"], "legacy")
         self.assertEqual(pin[0]["version"], "0.5.0")
 
+    def test_migrate_failure_leaves_flat_clean(self):
+        """Post-flip failure restores a CLEAN flat install (no current.json),
+        so a re-run is not refused as 'already a shim install'."""
+        self.flat_install()
+        r = self.run_install("-Mode", "MigrateLegacy", "-Force", expect=None,
+                             extra_env={"BHKIT_TEST_FAIL_MIGRATE": "after-flip"})
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        # flat install is back: real __init__.py, zero pointer artifacts
+        self.assertIn('__version__ = "0.5.0"',
+                      _read(os.path.join(self.libdir, "__init__.py")))
+        self.assertEqual([f for f in os.listdir(self.libdir)
+                          if f.startswith("current.json")], [])
+
+        # the abandoned shim dir carries no live pointer
+        parent = os.path.dirname(self.libdir)
+        failed = [d for d in os.listdir(parent)
+                  if d.startswith("bhkit.failed-shim-")]
+        self.assertEqual(len(failed), 1, os.listdir(parent))
+        self.assertEqual([f for f in os.listdir(
+            os.path.join(parent, failed[0]))
+            if f.startswith("current.json")], [])
+
+        # a second migrate is not refused and completes the migration
+        r2 = self.run_install("-Mode", "MigrateLegacy", "-Force")
+        self.assertIn("LEGACY PROBE PASS", r2.stdout)
+        cur, active = _resolve_current(self.libdir)
+        self.assertEqual(cur["version"], "0.5.0")
+        self.assertTrue(os.path.basename(active).startswith("0.5.0+legacy."))
+
 
 class BuildImmutabilityTests(InstallerCase):
     """Mode Build: release identity is the tree hash, never version."""
@@ -230,6 +266,51 @@ class BuildImmutabilityTests(InstallerCase):
         self.assertTrue(os.path.isdir(rel))
         self.assertEqual(_tree_hash(os.path.join(rel, "bhkit")), h1)
         self.assertEqual(_release_dirs(self.releases), names)
+
+    def test_build_rejects_missing_probe(self):
+        """A build release must verify/drain itself: a release missing
+        probe.py/lease.py/core.py fails the candidate gate before the flip;
+        the legacy probe is never a fallback."""
+        src = self._src("0.6.0rc1")
+        os.remove(os.path.join(src, "bhkit", "probe.py"))
+        os.remove(os.path.join(src, "bhkit", "lease.py"))
+        r = self.build("-SourceDir", src, expect=None)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("probe.py", r.stdout + r.stderr)
+        # the pointer was never flipped at the broken candidate
+        self.assertFalse(os.path.exists(
+            os.path.join(self.libdir, "current.json")))
+
+    def test_build_reactivates_after_rollback(self):
+        """Build A, Build B, rollback A, Build B again -> B is re-activated,
+        not silently no-op'd while current.json still points at A."""
+        self.build("-SourceDir", self._src("0.6.0rc1"))
+        self.build("-SourceDir", self._src("0.7.0-rc1"))
+        (id_a,) = [n for n in _release_dirs(self.releases)
+                   if n.startswith("0.6.0rc1+")]
+        (id_b,) = [n for n in _release_dirs(self.releases)
+                   if n.startswith("0.7.0-rc1+")]
+        self.assertEqual(_current(self.libdir)["release_id"], id_b)
+
+        self.run_install("-Mode", "Rollback", "-ReleaseId", id_a)
+        self.assertEqual(_current(self.libdir)["release_id"], id_a)
+
+        r = self.build("-SourceDir", self._src("0.7.0-rc1"))
+        self.assertNotIn("no-op", r.stdout)
+        self.assertEqual(_current(self.libdir)["release_id"], id_b)
+        self.assertEqual(sorted(_release_dirs(self.releases)),
+                         sorted([id_a, id_b]))  # nothing rebuilt or deleted
+
+    def test_global_helpers_writes_content(self):
+        """-GlobalHelpers must write the real bootstrap, not an empty file."""
+        self.build("-SourceDir", self._src("0.6.0rc1"), "-GlobalHelpers")
+        seed = os.path.join(os.path.dirname(self.libdir), "agent_helpers.py")
+        self.assertTrue(os.path.isfile(seed), seed)
+        got = _read(seed)
+        want = _read(os.path.join(REPO, "bootstrap",
+                                  "agent_helpers_template.py"))
+        self.assertTrue(got.strip(), "global seed is empty")
+        self.assertEqual(got, want)
 
 
 class RollbackModeTests(InstallerCase):
@@ -273,6 +354,25 @@ class RollbackModeTests(InstallerCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("hash", (r.stdout + r.stderr).lower())
         self.assertEqual(_read(cur_path), before)  # no flip happened
+
+    def test_rollback_legacy_with_probe_py(self):
+        """A legacy archive that ships probe.py but no manifest.json must
+        still be probed by the installer-owned legacy probe on rollback."""
+        self.flat_install()
+        shutil.copy(os.path.join(BHKIT_SRC, "probe.py"),
+                    os.path.join(self.libdir, "probe.py"))
+        self.run_install("-Mode", "MigrateLegacy", "-Force")
+        (legacy_id,) = _release_dirs(self.releases)
+        # sanity: the archive really has probe.py and no manifest
+        rel = os.path.join(self.releases, legacy_id)
+        self.assertTrue(os.path.isfile(
+            os.path.join(rel, "bhkit", "probe.py")))
+        self.assertFalse(os.path.exists(os.path.join(rel, "manifest.json")))
+
+        self.build("-SourceDir", self._src("0.6.0rc1"))
+        r = self.run_install("-Mode", "Rollback", "-ReleaseId", legacy_id)
+        self.assertIn("LEGACY PROBE PASS", r.stdout)
+        self.assertEqual(_current(self.libdir)["release_id"], legacy_id)
 
 
 class StaticSafetyTests(unittest.TestCase):
