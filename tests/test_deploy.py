@@ -429,10 +429,21 @@ class RegistryTests(EnvCase):
         res = self.lease.release_in_use(rel)
         self.assertTrue(res["in_use"])
         self.assertEqual(res["pids"], [os.getpid()])
-        # a dead pid never blocks GC
+        # T-246: a provably dead pid stops blocking GC once its heartbeat is
+        # past the clock-skew bound and no live lease is attributable to it.
+        # (An impossible pid is 'unknown' -> keep, so the dead pid must be
+        # plausible; the heartbeat is backdated past _CLOCK_SKEW.)
         self.lease.registry_deregister()
-        dead = 2147483647 if os.name == "nt" else 99999999
+        dead = 0x7FFFFFFE if os.name == "nt" else 4194302
         self.lease.registry_register(version="v", release_dir=rel, pid=dead)
+        con = sqlite3.connect(os.environ["BH_LEASE_DB"])
+        try:
+            con.execute("UPDATE registry SET heartbeat=? WHERE pid=?",
+                        (self.lease.time.time()
+                         - self.lease._CLOCK_SKEW - 60, dead))
+            con.commit()
+        finally:
+            con.close()
         self.assertFalse(self.lease.release_in_use(rel)["in_use"])
 
     def test_registry_survives_lease_expiry_takeover(self):

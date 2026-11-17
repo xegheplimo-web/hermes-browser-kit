@@ -162,6 +162,31 @@ Notes:
   produces the same result — step 6 kills the exact PID it started and verifies
   both ports are free again, so nothing leaks between runs.
 
+## Decision-coverage tests (T-243)
+
+`tests/test_t243_decision.py` exercises the gate branches of `kit/bhkit/lease.py`
+and `kit/bhkit/action_guard.py` against the oracle in the T-243 v2 card —
+observable effects only (registry/lease rows, dispatched-fn call counts,
+caller-level CLI exit codes), all state in `tempfile.mkdtemp()`, `kit/bhkit/*`
+never modified. Several tests were EXPECTED to fail on pre-T-244 code: each
+failure was a reproduced oracle violation recorded in `NOTES-t243.md` (bugs
+B1–B3), not a test bug. T-244 fixed `lease.py` (registry fail-closed), the
+`@unittest.expectedFailure` markers were removed, and the tests now pass as
+normal regression coverage — see `NOTES-t244.md`.
+
+Mutation proof: copy `kit/` to a temp dir, edit one file, and run
+`T243_KIT_DIR=<tmp>/kit python -m unittest tests.test_t243_decision.<Class>.<test>`
+— the suite then imports the mutated package (`T243_LEASE_PATH` does the same
+for the standalone `lease.py` used by the two-process children).
+
+`T245VerdictToken` (T-245) covers the positive collectable verdict —
+`lease.py --verdict-token release-in-use` exit 10 only when provably idle —
+and drives `tests/gc_contract_probe.ps1`, a PowerShell harness that extracts
+the REAL `Invoke-ReleaseGC` from `scripts/install-bhkit.ps1` and runs it
+against synthetic release dirs (bad `PyExe`, stale `$LASTEXITCODE`,
+pre-T-245 `lease.py` stub, live registry rows). Windows + powershell only;
+skipped elsewhere. See `NOTES-t245.md`.
+
 ## Installer tests (Windows-only)
 
 `tests/test_deploy.py` (installer cases) and `tests/test_installer_immutability.py`

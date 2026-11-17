@@ -36,11 +36,13 @@ $ErrorActionPreference = 'Stop'
 #   Rollback       re-point current.json at a pinned, re-hashed release
 # -FlipTo <id> is the backward-compatible alias for -Mode Rollback -ReleaseId.
 #
-# INVARIANTS (D-052):
-#   * a sealed release dir is IMMUTABLE -- never rewritten, never deleted
-#     except by the GC path, which refuses active / previous / pinned /
-#     in-use releases (and fails closed when lease.py is absent);
-#   * every deletion lives inside Remove-Release or Remove-Staging;
+# INVARIANTS (D-052, T-245b):
+#   * a sealed release dir is IMMUTABLE -- never rewritten; the GC path
+#     refuses active / previous / pinned / in-use releases (and fails
+#     closed when lease.py is absent) and only ever RENAMES a collectable
+#     one into <releases>\.gc\ -- never deletes it in place;
+#   * every deletion lives inside Remove-Staging (release dirs reach it
+#     only as aged .gc quarantine entries via Invoke-QuarantinePurge);
 #   * during MigrateLegacy at least two hash-verified copies exist at all
 #     times (staging/release + pre-shim).
 #
@@ -217,17 +219,116 @@ function Write-ReleaseManifest([string]$releaseDir, [string]$ver, [string]$relea
 
 function Remove-Staging([string]$path) {
   # The ONLY place installer scratch artifacts may be deleted: .staging-*
-  # dirs, *.staged pointers, *.bak backups, tmp pin files. Never release
-  # content, never flat-install content.
+  # dirs, *.staged pointers, *.bak backups, tmp pin files, and aged entries
+  # inside the .gc quarantine (via Invoke-QuarantinePurge). Never live
+  # release content, never flat-install content.
   if (Test-Path -LiteralPath $path) {
     Remove-Item -LiteralPath $path -Recurse -Force
   }
 }
 
+function Quarantine-Release([string]$dir) {
+  # T-245b: a collectable release dir is NEVER deleted in place -- it is
+  # renamed into <releases>\.gc\<name>-<yyyyMMddTHHmmssZ> on the SAME
+  # volume. On NTFS the rename itself fails while any handle (cwd, open
+  # file, mmap) is live inside the tree, so the move is a kernel-level
+  # liveness proof on top of the lease.py verdict. Every failure keeps
+  # the dir exactly where it is; nothing is ever copy-then-deleted.
+  # Returns @{ moved; dest; reason }.
+  $result = [pscustomobject]@{ moved = $false; dest = $null; reason = $null }
+  if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+    $result.reason = 'source-missing'
+    return $result
+  }
+  $parent = Split-Path $dir -Parent
+  $gcRoot = Join-Path $parent '.gc'
+  # release names may contain '+' (e.g. 0.5.0+abc123) which the .gc purge
+  # regex rejects -- map every unsafe char to '-' so quarantined names
+  # always stay purgeable.
+  $safe = ($dir | Split-Path -Leaf) -replace '[^A-Za-z0-9._-]', '-'
+  $stamp = [DateTime]::UtcNow.ToString(
+    'yyyyMMdd''T''HHmmss''Z''', [Globalization.CultureInfo]::InvariantCulture)
+  $dst = Join-Path $gcRoot "$safe-$stamp"
+  # Same-volume proof: compare volume roots of source and of the .gc
+  # PARENT (resolved through a reparse point, so a junctioned .gc on
+  # another volume reads as cross-volume). Directory.Move would throw
+  # anyway -- this just names the reason 'cross-volume' instead of
+  # 'rename-failed'.
+  $dstParent = $parent
+  $gcItem = Get-Item -LiteralPath $gcRoot -Force -ErrorAction SilentlyContinue
+  if ($gcItem -and $gcItem.LinkType) {
+    $t = @($gcItem.Target) | Select-Object -First 1
+    if ($t) { $dstParent = [System.IO.Path]::GetFullPath($t) }
+  }
+  $srcRoot = [System.IO.Path]::GetPathRoot(
+    [System.IO.Path]::GetFullPath($dir))
+  $dstRoot = [System.IO.Path]::GetPathRoot(
+    [System.IO.Path]::GetFullPath($dstParent))
+  if (-not $srcRoot -or -not $dstRoot -or $srcRoot -ne $dstRoot) {
+    $result.reason = 'cross-volume'
+    return $result
+  }
+  try {
+    $null = [System.IO.Directory]::CreateDirectory($gcRoot)
+    if (Test-Path -LiteralPath $dst -PathType Container) {
+      $result.reason = 'dest-exists'
+      return $result
+    }
+    [System.IO.Directory]::Move($dir, $dst)
+    $result.moved = $true
+    $result.dest = $dst
+    # The rename PRESERVES LastWriteTimeUtc: restamp it or a release already
+    # older than the 7-day purge window lands in .gc instantly purgable --
+    # the review window would never exist for exactly the entries most
+    # likely to need it (T-252). A failed restamp still counts as moved,
+    # but the reason says the window is not guaranteed for this entry.
+    try {
+      (Get-Item -LiteralPath $dst -Force).LastWriteTimeUtc = [DateTime]::UtcNow
+    } catch {
+      $result.reason = 'timestamp-failed'
+      Write-Warning "quarantine: could not restamp LastWriteTimeUtc on '$dst' -- the 7-day purge window is not guaranteed: $($_.Exception.Message)"
+    }
+  } catch {
+    $result.reason = "rename-failed: $($_.Exception.Message)"
+  }
+  return $result
+}
+
 function Remove-Release([string]$dir) {
-  # The ONLY function allowed to delete a sealed release dir. Reachable
-  # solely from Invoke-ReleaseGC after every refusal check has passed.
-  Remove-Item -LiteralPath $dir -Recurse -Force
+  # DEPRECATED (T-245b): sealed release dirs are quarantined by rename,
+  # never deleted in place. Kept only so stale callers still get the safe
+  # behaviour plus a warning.
+  Write-Warning "Remove-Release is deprecated -- quarantining '$dir' instead of deleting."
+  return (Quarantine-Release $dir)
+}
+
+function Invoke-QuarantinePurge {
+  # T-245b: the ONLY place quarantined release content is really deleted.
+  # Runs BEFORE GC on every Build; deletes entries inside
+  # <releases>\.gc\ whose names match '<safe>-<yyyyMMddTHHmmssZ>' AND
+  # whose LastWriteTimeUtc is older than 7 days. Anything else is left
+  # alone (bad names warn). Deletion itself goes through Remove-Staging.
+  # Returns the number of entries purged; failures warn, never block GC.
+  $purged = 0
+  $gcRoot = Join-Path $ReleasesDir '.gc'
+  if (-not (Test-Path -LiteralPath $gcRoot -PathType Container)) {
+    return 0
+  }
+  $cutoff = [DateTime]::UtcNow.AddDays(-7)
+  foreach ($e in @(Get-ChildItem -LiteralPath $gcRoot -Force)) {
+    if ($e.Name -notmatch '^[A-Za-z0-9._-]+-\d{8}T\d{6}Z$') {
+      Write-Warning "quarantine purge: skipping '$($e.Name)' -- name does not match '<release>-<yyyyMMddTHHmmssZ>'"
+      continue
+    }
+    if ($e.LastWriteTimeUtc -ge $cutoff) { continue }
+    try {
+      Remove-Staging $e.FullName
+      $purged++
+    } catch {
+      Write-Warning "quarantine purge: could not remove '$($e.FullName)': $($_.Exception.Message)"
+    }
+  }
+  return $purged
 }
 
 function Invoke-AtomicFlip([string]$staged, [string]$current) {
@@ -437,16 +538,50 @@ function Get-LeaseDbPath {
   return (Join-Path $home 'state\bhkit-lease.sqlite')
 }
 
+function Read-VerdictLine($out) {
+  # First stdout line that parses as a T-245 verdict JSON object, else $null.
+  # A lease.py predating --verdict-token never emits one -> caller fails closed.
+  foreach ($line in @($out)) {
+    try { $j = "$line" | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+    if ($null -ne $j -and $j.verdict) { return $j }
+  }
+  return $null
+}
+
+function Test-CollectableVerdict($verdict, [int]$code, [string]$fullDir) {
+  # T-245 positive signal: exit 10 AND verdict 'collectable' AND the verdict's
+  # release_dir resolves to the dir under review (full-path compare). Anything
+  # less -- other exit codes, unparseable output, a verdict for another dir --
+  # is a keep, never a delete.
+  if ($code -ne 10 -or $null -eq $verdict) { return $false }
+  if ($verdict.verdict -ne 'collectable' -or -not $verdict.release_dir) {
+    return $false
+  }
+  try {
+    return ([System.IO.Path]::GetFullPath([string]$verdict.release_dir) -eq $fullDir)
+  } catch { return $false }
+}
+
 function Invoke-ReleaseGC([string]$activeDir, [string]$prevDir) {
   # Keep >= $KeepReleases release dirs (floor 2, D-019); a dir is removed only
   # when it is NOT active, NOT the previous (rollback target), NOT pinned,
-  # NOT in-use per the lease registry. A release without lease.py fails
-  # closed: no liveness proof -> kept.
+  # and the release's own lease.py returns the POSITIVE collectable verdict
+  # (T-245: exit 10 + matching release_dir). Every other outcome keeps the
+  # dir -- an old lease.py, a crashed interpreter, a stale $LASTEXITCODE, an
+  # unreadable registry can never be mistaken for "delete". T-245b: "removed"
+  # means QUARANTINED -- renamed into <releases>\.gc\ on the same volume,
+  # purged for real only after 7 days (Invoke-QuarantinePurge, run first;
+  # a purge failure warns and never blocks GC).
+  $purged = 0
+  try { $purged = [int](Invoke-QuarantinePurge) }
+  catch { Write-Host "WARNING: quarantine purge failed: $($_.Exception.Message)" }
+  $quarantined = 0
   $keep = [Math]::Max(2, $KeepReleases)
   $pinned = @{}
   foreach ($p in (Read-Pins)) { $pinned[[string]$p.release_id] = $true }
   $dirs = @(Get-ChildItem -LiteralPath $ReleasesDir -Directory |
-    Where-Object { $_.Name -notlike '.staging-*' } | Sort-Object CreationTime)
+    Where-Object { $_.Name -notlike '.staging-*' -and $_.Name -ne '.gc' } |
+    Sort-Object CreationTime)
   while ($dirs.Count -gt $keep) {
     $removed = $false
     foreach ($d in $dirs) {
@@ -463,23 +598,53 @@ function Invoke-ReleaseGC([string]$activeDir, [string]$prevDir) {
         Write-Host "keep release $($d.Name) -- no lease.py (GC fails closed)"
         continue
       }
-      & $script:PyExe $leaseCli release-in-use $d.FullName | Out-Null
-      if ($LASTEXITCODE -eq 0) {
-        Write-Host "keep release $($d.Name) -- live pid per registry"
+      # $global:LASTEXITCODE -- a plain `$LASTEXITCODE = 0` inside a function
+      # creates a scope-local copy that SHADOWS the automatic variable (the
+      # native runner only updates the global), pinning every read to 0.
+      # $ErrorActionPreference='Continue' -- under 'Stop' PS 5.1 turns ANY
+      # native stderr write (e.g. an old lease.py's argparse usage) into a
+      # terminating NativeCommandError, which would fake "could not run" and
+      # hide the real exit code; discovery failures still reach the catch.
+      $global:LASTEXITCODE = 0
+      $prevEA = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+        $out = & $script:PyExe $leaseCli --verdict-token release-in-use $d.FullName 2>$null
+        $code = $LASTEXITCODE
+      } catch {
+        $out = $null
+        $code = -1
+      } finally {
+        $ErrorActionPreference = $prevEA
+      }
+      $vj = Read-VerdictLine $out
+      if (Test-CollectableVerdict $vj $code $full) {
+        $q = Quarantine-Release $d.FullName
+        if ($q.moved) {
+          $quarantined++
+          Write-Host "gc'd release $($d.Name) -> $($q.dest) (positive collectable verdict, $($dirs.Count) -> $($dirs.Count - 1) releases)"
+          $dirs = @($dirs | Where-Object { $_.FullName -ne $d.FullName })
+          $removed = $true
+          break
+        }
+        Write-Host "keep release $($d.Name) -- quarantine refused ($($q.reason))"
         continue
       }
-      if ($LASTEXITCODE -ne 1) {
-        Write-Host "keep release $($d.Name) -- in-use check failed (GC fails closed)"
-        continue
+      if ($code -eq 10) {
+        Write-Host "keep release $($d.Name) -- collectable verdict names a different dir (GC fails closed)"
+      } elseif ($code -eq -1) {
+        Write-Host "keep release $($d.Name) -- could not run $script:PyExe (GC fails closed)"
+      } elseif ($vj -and $vj.verdict -eq 'keep') {
+        Write-Host "keep release $($d.Name) -- $($vj.reason)"
+      } elseif ($code -ne 0) {
+        Write-Host "keep release $($d.Name) -- old lease.py, no verdict token (GC disabled for this release)"
+      } else {
+        Write-Host "keep release $($d.Name) -- no collectable verdict (GC fails closed)"
       }
-      Remove-Release $d.FullName
-      Write-Host "gc'd release $($d.Name) (unpinned, no live pid, $($dirs.Count) -> $($dirs.Count - 1) releases)"
-      $dirs = @($dirs | Where-Object { $_.FullName -ne $d.FullName })
-      $removed = $true
-      break
     }
     if (-not $removed) { break }  # nothing GC-safe left; floor/liveness respected
   }
+  Write-Host "quarantined=$quarantined purged=$purged kept=$($dirs.Count)"
 }
 
 # --- resolve layout -------------------------------------------------------------
@@ -851,18 +1016,48 @@ elseif ($Mode -eq 'MigrateLegacy') {
 
   # drain check: refuse to flip while a live pid holds the old dir open. The
   # lease registry is authoritative when present; without it -Force is required.
-  $leaseCli = $null
+  # T-245: "drained" needs the POSITIVE collectable verdict (exit 10 + matching
+  # release_dir) -- an old flat lease.py cannot emit one, so the repo copy
+  # (always verdict-capable) answers for it; anything less refuses.
   $flatLease = Join-Path $TargetDir 'lease.py'
   $repoLease = Join-Path $RepoRoot 'kit\bhkit\lease.py'
-  if (Test-Path -LiteralPath $flatLease -PathType Leaf) { $leaseCli = $flatLease }
-  elseif (Test-Path -LiteralPath $repoLease -PathType Leaf) { $leaseCli = $repoLease }
   $db = Get-LeaseDbPath
-  if ($leaseCli -and (Test-Path -LiteralPath $db -PathType Leaf)) {
-    & $script:PyExe $leaseCli --db $db release-in-use $TargetDir | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-      throw "MigrateLegacy: live pids hold '$TargetDir' open per the lease registry -- drain first, then re-run."
+  $drained = $false
+  $drainWhy = 'no verdict-capable lease.py'
+  if (Test-Path -LiteralPath $db -PathType Leaf) {
+    $full = [System.IO.Path]::GetFullPath($TargetDir)
+    foreach ($leaseCli in @($flatLease, $repoLease)) {
+      if (-not $leaseCli -or -not (Test-Path -LiteralPath $leaseCli -PathType Leaf)) { continue }
+      # $global:LASTEXITCODE + $ErrorActionPreference='Continue' -- see
+      # Invoke-ReleaseGC for why both are required to read the real exit code.
+      $global:LASTEXITCODE = 0
+      $prevEA = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+        $out = & $script:PyExe $leaseCli --db $db --verdict-token release-in-use $TargetDir 2>$null
+        $code = $LASTEXITCODE
+      } catch {
+        $out = $null
+        $code = -1
+      } finally {
+        $ErrorActionPreference = $prevEA
+      }
+      $vj = Read-VerdictLine $out
+      if ($null -eq $vj -and $code -ne 10) { continue }  # no verdict emitted -> try the next lease.py
+      if (Test-CollectableVerdict $vj $code $full) {
+        $drained = $true
+      } elseif ($vj -and $vj.reason) {
+        $drainWhy = [string]$vj.reason
+      } else {
+        $drainWhy = "no collectable verdict (exit $code)"
+      }
+      break   # a verdict-capable lease.py answered -- trust it, no fallback
     }
-    Write-Output "drain check: no live pid holds the flat dir (lease registry)"
+  }
+  if ($drained) {
+    Write-Output "drain check: no live pid holds the flat dir (lease registry, positive verdict)"
+  } elseif (Test-Path -LiteralPath $db -PathType Leaf) {
+    throw "MigrateLegacy: cannot prove '$TargetDir' is drained ($drainWhy) -- drain first, then re-run."
   } elseif (-not $Force) {
     throw "MigrateLegacy: no lease registry present to prove the flat install is drained -- re-run with -Force to proceed."
   } else {

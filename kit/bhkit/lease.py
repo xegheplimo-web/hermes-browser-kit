@@ -30,10 +30,18 @@ import uuid
 
 _LEASE_TTL = 15.0
 
+# Ceiling on lease TTL (T-246): liveness is derived from lease expiry, so an
+# unbounded ttl would let one acquire pin a release dir (and its registry
+# row) for as long as the forger likes. ``lease_acquire`` refuses
+# ``ttl > _TTL_MAX``; the GC-side clamp in ``_lease_horizon`` uses the SAME
+# bound so it can never cut a legitimately acquired lease (fail-open).
+_TTL_MAX = 3600.0
+
 # DB schema version tracked in ``PRAGMA user_version`` (additive migrations
 # only): 1 = leases + lease_epochs (T-216 baseline; old DBs report 0 and are
-# migrated forward), 2 = + registry (T-219a deploy registry).
-SCHEMA_VERSION = 2
+# migrated forward), 2 = + registry (T-219a deploy registry),
+# 3 = + leases.renewed_at (T-252: renew-aware GC horizon).
+SCHEMA_VERSION = 3
 
 
 def _hermes_home():
@@ -116,6 +124,12 @@ _SCHEMA = (
     " expires_at REAL NOT NULL,"
     " depth INTEGER NOT NULL DEFAULT 1,"
     " created_at REAL NOT NULL,"
+    # Last proven-live instant (T-252): acquire stamps it, lease_renew and
+    # same-owner re-acquire refresh it. The GC horizon clamps from THIS,
+    # not created_at — a lease held across renewals must not read as dead
+    # just because acquisition is > _TTL_MAX old. Nullable so hand-built
+    # rows stay valid; reads COALESCE to created_at.
+    " renewed_at REAL,"
     " PRIMARY KEY (instance, target_id));"
     "CREATE TABLE IF NOT EXISTS lease_epochs("
     " id INTEGER PRIMARY KEY AUTOINCREMENT);"
@@ -145,6 +159,16 @@ def _connect():
         # stamp catches up. Never lowers an existing (newer) stamp.
         row = con.execute("PRAGMA user_version").fetchone()
         if row is not None and int(row[0]) < SCHEMA_VERSION:
+            # v2 -> v3 (T-252): leases gains renewed_at. Backfill from
+            # created_at — a migrated lease must neither fail open (read
+            # artificially dead) nor fabricate a younger live-proof than
+            # the data holds.
+            cols = {r[1] for r in con.execute("PRAGMA table_info(leases)")}
+            if "renewed_at" not in cols:
+                con.execute(
+                    "ALTER TABLE leases ADD COLUMN renewed_at REAL")
+                con.execute(
+                    "UPDATE leases SET renewed_at=created_at")
             con.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
             con.commit()
     except Exception:
@@ -158,6 +182,18 @@ def _connect():
 # lease acquire, refresh heartbeat on renew, deregister on release when the pid
 # holds no remaining live lease. The deployer consults ``release_in_use`` so a
 # release dir with live pids is never GC'd (D-019).
+
+
+# Clock-skew bound for registry time data (T-246). There is no heartbeat
+# daemon — expiry is TTL-based — so a registry row's "still possibly active"
+# horizon is derived from the leases attributable to its pid, not from a
+# fixed freshness constant. ``_CLOCK_SKEW`` is only a consistency bound:
+# a heartbeat more than this far in the future is corrupt data (clock jump,
+# sleep/resume, cross-namespace write), not "fresh" — the row is kept as
+# indeterminate (reason ``clock_skew``). For a provably dead pid the row is
+# "over" only once ``now`` passes BOTH ``heartbeat + _CLOCK_SKEW`` AND the
+# latest clamped ``expires_at`` of every lease attributable to that pid.
+_CLOCK_SKEW = 300.0
 
 
 def _self_release():
@@ -252,22 +288,33 @@ def registry_deregister(pid=None):
 
 
 def _registry_release_if_idle(con, pid):
-    """Inside a release txn: drop the pid's registry row when it owns no
-    remaining live lease; else just refresh the heartbeat."""
+    """Inside a release txn: drop the pid's registry row when no live lease
+    can be attributed to it; else just refresh the heartbeat.
+
+    Fail closed (T-244): attribution parses ``owner_run_id`` as
+    ``host:pid:tail``. A live lease whose run id does not parse (custom
+    run ids) may still belong to this process — the row is kept, and its
+    heartbeat refreshed, rather than dropped while the pid is provably
+    not idle."""
     now = time.time()
     rid = os.environ.get("BH_RUN_ID")
-    host_pid = "%s:%d:%%" % (socket.gethostname(), pid)
-    row = con.execute(
-        "SELECT COUNT(*) FROM leases WHERE expires_at>?"
-        " AND (owner_run_id LIKE ?" + (" OR owner_run_id=?" if rid else "") + ")",
-        (now, host_pid) + ((rid,) if rid else ()),
-    ).fetchone()
-    if row is None or int(row[0]) == 0:
-        con.execute("DELETE FROM registry WHERE pid=?", (pid,))
+    host = socket.gethostname().lower()
+    rows = con.execute(
+        "SELECT owner_run_id FROM leases WHERE expires_at>?", (now,)
+    ).fetchall()
+    live = False
+    for (owner,) in rows:
+        if rid and owner == rid:
+            live = True
+            break
+        parsed = _run_id_pid(owner)
+        if parsed is None or parsed == (host, pid):
+            live = True
+            break
+    if live:
+        con.execute("UPDATE registry SET heartbeat=? WHERE pid=?", (now, pid))
     else:
-        con.execute(
-            "UPDATE registry SET heartbeat=? WHERE pid=?", (now, pid)
-        )
+        con.execute("DELETE FROM registry WHERE pid=?", (pid,))
 
 
 def registry_snapshot():
@@ -301,31 +348,157 @@ def registry_snapshot():
     return {"registry": reg, "count": len(reg)}
 
 
-def release_in_use(release_dir):
-    """Is ``release_dir`` still used by a live pid per the registry?
+def _lease_rows(con):
+    """All lease rows as ``(owner_run_id, expires_at, live_at)``.
 
-    ``{in_use, pids, release_dir}`` — a row counts only when its recorded
-    ``release_dir`` resolves to this directory AND the pid is still alive.
-    Dead-pid rows never block GC (crash without deregister stays safe).
+    ``live_at`` is the most recent instant the lease provably existed:
+    ``created_at`` for a never-renewed lease, ``renewed_at`` once the
+    owner renewed — the GC horizon anchors at the latest proof of life,
+    never earlier (``MAX`` resists a forged-past renewed_at).
+
+    A registry-only DB (hand-built or pre-lease schema) has no ``leases``
+    table — that reads as "no leases", not "unreadable".
+    """
+    try:
+        return con.execute(
+            "SELECT owner_run_id, expires_at,"
+            " MAX(created_at, COALESCE(renewed_at, created_at))"
+            " FROM leases"
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return []
+        raise
+
+
+def _lease_horizon(expires_at, live_at, now):
+    """Latest instant a lease can still be live, clamped to the TTL ceiling.
+
+    ``expires_at`` is untrusted input: a row edited to ``now + 10*_TTL_MAX``
+    must not pin a release dir. The clamp anchors at ``live_at`` — the
+    last instant the lease provably lived (``created_at``, or
+    ``renewed_at`` once renewed) — with the SAME ``_TTL_MAX`` bound
+    ``lease_acquire`` enforces, so it can never cut a legitimately held
+    lease. Unparseable times cannot prove the past — treated as still
+    live (keep).
+    """
+    try:
+        exp = float(expires_at)
+        liv = float(live_at)
+    except (TypeError, ValueError):
+        return now + _TTL_MAX
+    return min(exp, min(liv, now) + _TTL_MAX)
+
+
+def release_in_use(release_dir):
+    """Is ``release_dir`` still used — provably?
+
+    ``{in_use, pids, release_dir, reason}``. A dir is collectable only when
+    ALL THREE are proven (T-246): (a) no live pid is registered for it,
+    (b) no still-valid lease could belong to a live pid, and (c) the time
+    data read is consistent (no heartbeat beyond ``_CLOCK_SKEW`` into the
+    future). Every "unknown" keeps the dir:
+
+    - pid alive -> keep (``alive``); pid plausible + liveness "dead" -> the
+      row is "over" only once ``now`` passes ``heartbeat + _CLOCK_SKEW`` AND
+      the latest clamped ``expires_at`` of every lease attributable to that
+      pid (no attributable lease -> heartbeat bound alone);
+    - heartbeat ``> now + _CLOCK_SKEW`` -> corrupt data -> keep
+      (``clock_skew``) — never a permanent pin, never a delete;
+    - pid failing ``_pid_plausible`` (odd on Windows, <= 0, beyond pid_max,
+      unparseable) -> ``unknown`` -> keep: an invalid pid earns no
+      heartbeat trust but is never concluded dead, so it can only slow GC,
+      never speed it up;
+    - a live lease unattributable to a pid, or attributable to a pid with
+      no registry row pointing elsewhere -> keep (``lease-*``).
+
+    Fail closed: a registry that cannot be read — missing, corrupt,
+    locked, or unwritable — cannot prove the dir idle, so it reports
+    ``in_use`` rather than let the deployer GC a live dir.
     """
     target = os.path.normpath(os.path.abspath(str(release_dir)))
-    con = _connect()
+    unreadable = {"in_use": True, "pids": [],
+                  "release_dir": str(release_dir),
+                  "reason": "registry-unreadable"}
     try:
-        rows = con.execute(
-            "SELECT pid,release_dir FROM registry"
-        ).fetchall()
-    finally:
-        con.close()
-    live = []
-    for pid, rel in rows:
-        if not rel:
-            continue
-        if os.path.normpath(os.path.abspath(rel)) != target:
-            continue
-        if _pid_alive(pid):
-            live.append(pid)
-    return {"in_use": bool(live), "pids": sorted(live),
-            "release_dir": str(release_dir)}
+        if not os.path.isfile(_db_path()):
+            return unreadable
+        con = _connect()
+        try:
+            rows = con.execute(
+                "SELECT pid,release_dir,heartbeat FROM registry"
+            ).fetchall()
+            leases = _lease_rows(con)
+        finally:
+            con.close()
+        now = time.time()
+        # pid -> furthest clamped lease horizon. The registry is host-blind
+        # (pid PRIMARY KEY), so a lease attributable to pid N on ANY host
+        # may belong to the process that wrote registry row N.
+        horizon = {}
+        live_leases = []
+        for owner, exp, liv in leases:
+            hz = _lease_horizon(exp, liv, now)
+            parsed = _run_id_pid(owner)
+            if parsed is not None and hz > horizon.get(parsed[1],
+                                                     float("-inf")):
+                horizon[parsed[1]] = hz
+            live_leases.append((parsed, hz))
+        # pid -> registered release_dirs, for the "provably elsewhere" check
+        pid_dirs = {}
+        for pid, rel, _heartbeat in rows:
+            pid_dirs.setdefault(pid, []).append(rel)
+
+        live = set()
+        reasons = set()
+        for pid, rel, heartbeat in rows:
+            if not rel or os.path.normpath(os.path.abspath(rel)) != target:
+                continue
+            try:
+                hb = float(heartbeat or 0)
+            except (TypeError, ValueError):
+                raise  # corrupt time data -> unreadable -> keep
+            if hb > now + _CLOCK_SKEW:
+                live.add(pid)
+                reasons.add("clock_skew")
+            elif not _pid_plausible(pid):
+                live.add(pid)
+                reasons.add("unknown-pid")
+            elif _pid_alive(pid):
+                live.add(pid)
+                reasons.add("alive")
+            else:
+                hz = horizon.get(int(pid))
+                if now > hb + _CLOCK_SKEW and (hz is None or now > hz):
+                    continue  # provably over: dead pid, consistent data
+                live.add(pid)
+                reasons.add("active")
+        if not live:
+            # (b) no registry row blocks — but a still-valid lease could
+            # belong to a live pid that never registered (register() is
+            # best-effort) or registered a different release.
+            for parsed, hz in live_leases:
+                if hz <= now:
+                    continue
+                if parsed is None:
+                    reasons.add("lease-unattributed")
+                    break
+                owner_pid = parsed[1]
+                elsewhere = any(
+                    r and os.path.normpath(os.path.abspath(r)) != target
+                    for r in pid_dirs.get(owner_pid, ()))
+                if not elsewhere:
+                    live.add(owner_pid)
+                    reasons.add("lease-active")
+                    break
+        reason = None
+        if reasons:
+            reason = ("clock_skew" if "clock_skew" in reasons
+                      else "+".join(sorted(reasons)))
+        return {"in_use": bool(reasons), "pids": sorted(live),
+                "release_dir": str(release_dir), "reason": reason}
+    except Exception:
+        return unreadable
 
 
 def _acquire_once(instance, target_id, run_id, ttl):
@@ -346,9 +519,9 @@ def _acquire_once(instance, target_id, run_id, ttl):
                 # inside it): share the epoch, count depth so the inner
                 # release does not drop the outer hold, refresh expiry.
                 con.execute(
-                    "UPDATE leases SET expires_at=?, depth=depth+1"
-                    " WHERE instance=? AND target_id=?",
-                    (expires, instance, target_id),
+                    "UPDATE leases SET expires_at=?, renewed_at=?,"
+                    " depth=depth+1 WHERE instance=? AND target_id=?",
+                    (expires, now, instance, target_id),
                 )
                 con.commit()
                 return {
@@ -368,12 +541,13 @@ def _acquire_once(instance, target_id, run_id, ttl):
         epoch = int(cur.lastrowid)
         con.execute(
             "INSERT INTO leases(instance,target_id,epoch,owner_run_id,"
-            "expires_at,depth,created_at) VALUES(?,?,?,?,?,1,?)"
+            "expires_at,depth,created_at,renewed_at) VALUES(?,?,?,?,?,1,?,?)"
             " ON CONFLICT(instance,target_id) DO UPDATE SET"
             " epoch=excluded.epoch, owner_run_id=excluded.owner_run_id,"
             " expires_at=excluded.expires_at, depth=1,"
-            " created_at=excluded.created_at",
-            (instance, target_id, epoch, run_id, expires, now),
+            " created_at=excluded.created_at,"
+            " renewed_at=excluded.renewed_at",
+            (instance, target_id, epoch, run_id, expires, now, now),
         )
         con.commit()
         return {
@@ -408,7 +582,11 @@ def lease_acquire(target_id, run_id=None, ttl=15.0, wait=0.0):
     ``{ok: False, outcome: "LEASE_CONFLICT", owner_run_id, expires_at}``.
     ``run_id`` defaults to the process run id (env ``BH_RUN_ID`` else
     ``host:pid:uuid8``). ``wait`` seconds of retry before reporting conflict.
+    ``ttl > _TTL_MAX`` is refused up front (``TTL_TOO_LARGE``) — liveness is
+    TTL-derived, so an unbounded ttl could pin a release dir indefinitely.
     """
+    if float(ttl) > _TTL_MAX:
+        return {"ok": False, "outcome": "TTL_TOO_LARGE"}
     run_id = run_id or _run_id()
     # T-219a registry: a process acquiring a lease is running a release —
     # register BEFORE the attempt so a contender waiting in the retry loop
@@ -442,7 +620,8 @@ def lease_renew(epoch, ttl=15.0):
             con.commit()
             return {"ok": False, "outcome": "LEASE_LOST"}
         con.execute(
-            "UPDATE leases SET expires_at=? WHERE epoch=?", (expires, int(epoch))
+            "UPDATE leases SET expires_at=?, renewed_at=? WHERE epoch=?",
+            (expires, now, int(epoch)),
         )
         con.execute(
             "UPDATE registry SET heartbeat=? WHERE pid=?",
@@ -583,10 +762,52 @@ def _pid_alive(pid):
         return False
 
 
+def _pid_plausible(pid):
+    """Could ``pid`` be a real process id on this platform?
+
+    A registry row whose pid could never exist is forged/corrupt data —
+    trusting its heartbeat would let a fake row pin a release dir
+    forever. Windows pids are always even and below 2**31; POSIX pids are
+    bounded by pid_max (<= 2**22 on Linux).
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        return pid % 2 == 0
+    return pid <= 4194304
+
+
+def _run_id_pid(owner_run_id):
+    """Parse a ``host:pid:tail`` run id -> ``(host_lower, pid_int)``.
+
+    ``None`` when the run id cannot be attributed to a pid (custom run
+    ids, malformed or non-positive pids) — an unattributable live lease
+    cannot prove any particular process idle.
+
+    Parses LEFT to right: the host component can never contain a colon,
+    but the tail may (``host:1234:17:worker``). ``rsplit`` would read the
+    tail's last segment as the pid — attributing the lease to a pid that
+    is not the owner's, which is the fail-OPEN direction for
+    ``_registry_release_if_idle`` (its row gets deleted while it lives).
+    """
+    try:
+        host, pid_s, _tail = str(owner_run_id).split(":", 2)
+        pid = int(pid_s)
+    except (TypeError, ValueError):
+        return None
+    if not host or pid <= 0:
+        return None
+    return host.lower(), pid
+
+
 def _orphaned(owner_run_id):
     """owner_run_id ``host:pid:hex`` on THIS host whose pid is dead."""
     try:
-        host, pid, _tail = str(owner_run_id).rsplit(":", 2)
+        host, pid, _tail = str(owner_run_id).split(":", 2)
     except ValueError:
         return False
     if host.lower() != socket.gethostname().lower():
@@ -850,6 +1071,33 @@ def selftest_cases():
     }
 
 
+def _release_in_use_verdict(release_dir):
+    """``--verdict-token`` mode (T-245): positive collectable signal only.
+
+    Exit 10 + ``{"verdict":"collectable","release_dir":<abspath>}`` ONLY
+    when the registry proves the dir idle. Every other outcome — in use,
+    unreadable registry, bad args, an internal error — prints a
+    ``{"verdict":"keep","reason":...}`` line and exits 0. Exit 1 is never a
+    verdict in this mode: nothing but 10 may be read as "delete".
+    """
+    target = os.path.normpath(os.path.abspath(str(release_dir)))
+    try:
+        res = release_in_use(release_dir)
+    except Exception as exc:
+        print(json.dumps({"verdict": "keep", "reason": "error:%s" % exc,
+                          "release_dir": target}, sort_keys=True))
+        return 0
+    if res["in_use"]:
+        reason = "in-use" if res["pids"] else "registry-unreadable"
+        print(json.dumps({"verdict": "keep", "reason": reason,
+                          "pids": res["pids"], "release_dir": target},
+                         sort_keys=True))
+        return 0
+    print(json.dumps({"verdict": "collectable", "release_dir": target},
+                     sort_keys=True))
+    return 10
+
+
 def _main(argv=None):
     """Standalone CLI — ``python path/to/lease.py <cmd>`` (installer-side).
 
@@ -863,6 +1111,9 @@ def _main(argv=None):
     ap = argparse.ArgumentParser(prog="bhkit.lease")
     ap.add_argument("--db", default=None,
                     help="lease DB path (else BH_LEASE_DB / HERMES_HOME)")
+    ap.add_argument("--verdict-token", action="store_true",
+                    help="release-in-use: positive collectable verdict "
+                         "(exit 10 + JSON) instead of the 0/1 contract")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("registry-snapshot",
                    help="print the deploy registry as JSON")
@@ -877,6 +1128,8 @@ def _main(argv=None):
         print(json.dumps(registry_snapshot(), indent=1, sort_keys=True))
         return 0
     if args.cmd == "release-in-use":
+        if args.verdict_token:
+            return _release_in_use_verdict(args.release_dir)
         res = release_in_use(args.release_dir)
         print(json.dumps(res, sort_keys=True))
         return 0 if res["in_use"] else 1
