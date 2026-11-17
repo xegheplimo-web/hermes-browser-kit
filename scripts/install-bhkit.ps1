@@ -480,11 +480,15 @@ function Invoke-ReleaseProbe([string]$releaseDir, [string]$currentPath, [string]
 # characters anywhere (PS 5.1 does not escape them for native args).
 
 $script:ModuleProbePy = @'
-import importlib.util, os, sys
+import importlib.util, importlib, os, sys
 sys.dont_write_bytecode = True
 rel = os.path.abspath(sys.argv[1])
 sys.path.insert(0, rel)
 mods = [m for m in sys.argv[2].split(',') if m]
+# 'execute' = also import each module. Used for releases that carry a
+# manifest (built by this installer): resolution alone would pass a module
+# that raises on import, e.g. a broken intra-package dependency.
+execute = len(sys.argv) > 3 and sys.argv[3] == 'execute'
 missing = []
 for m in mods:
     try:
@@ -493,6 +497,12 @@ for m in mods:
         spec = None
     if spec is None:
         missing.append(m)
+        continue
+    if execute:
+        try:
+            importlib.import_module('bhkit.' + m)
+        except Exception:
+            missing.append(m)
 if missing:
     print('MISSING ' + ','.join(missing))
     sys.exit(1)
@@ -595,7 +605,8 @@ function Get-ModuleProbeResult([string]$releaseDir, [string[]]$mods) {
   $ErrorActionPreference = 'Continue'
   $global:LASTEXITCODE = 0
   try {
-    $out = & $script:PyExe -B -c $script:ModuleProbePy $releaseDir ($mods -join ',') 2>&1
+    $execArg = if (Test-Path -LiteralPath (Join-Path $releaseDir 'manifest.json') -PathType Leaf) { 'execute' } else { 'resolve' }
+    $out = & $script:PyExe -B -c $script:ModuleProbePy $releaseDir ($mods -join ',') $execArg 2>&1
     $code = $LASTEXITCODE
   } catch {
     $out = $null
@@ -1192,6 +1203,14 @@ if ($Mode -eq 'Build') {
       Write-Output "wrote shim __init__.py"
     }
     Invoke-FaultPoint 'build.before-flip'
+    # T-256: probe the SEALED release before touching the pointer. A release
+    # built by this installer must satisfy its own manifest at import time,
+    # not just at resolution time -- nothing is activated until it does.
+    $preRes = Invoke-ModuleProbe $ReleaseDir 'build'
+    if (@($preRes.missing).Count -gt 0) {
+      Remove-Staging $staged
+      throw "BUILD PROBE FAILED -- sealed release '$newId' is missing required module(s): $($preRes.missing -join ', ') -- nothing activated."
+    }
     if (-not (Invoke-AtomicFlip $staged $CurrentFile)) {
       # The pointer was NOT flipped -- staged file left for diagnosis; state unchanged.
       if (-not $initWasShim -and $null -ne $prevInitContent) {
@@ -1534,12 +1553,16 @@ elseif ($Mode -eq 'RehearseRollback') {
     }
     # Lease DB copy: the child's schema guard and any build-origin probe
     # registry writes must see the same user_version WITHOUT touching the
-    # live DB file.
+    # live DB file. The redirect is unconditional: when no live DB exists yet,
+    # the probe inside the child would otherwise create one in the real state
+    # dir, which the install-root hash does not cover (review finding, PR #7).
     $liveDb = Get-LeaseDbPath
-    if (Test-Path -LiteralPath $liveDb -PathType Leaf) {
-      $rehState = Join-Path $tmpRoot 'state'
-      $null = New-Item -ItemType Directory -Path $rehState -Force
-      $rehDb = Join-Path $rehState 'bhkit-lease.sqlite'
+    $liveDbExisted = Test-Path -LiteralPath $liveDb -PathType Leaf
+    $liveDbHashBefore = if ($liveDbExisted) { (Get-FileHash -LiteralPath $liveDb -Algorithm SHA256).Hash } else { '' }
+    $rehState = Join-Path $tmpRoot 'state'
+    $null = New-Item -ItemType Directory -Path $rehState -Force
+    $rehDb = Join-Path $rehState 'bhkit-lease.sqlite'
+    if ($liveDbExisted) {
       Copy-Item -LiteralPath $liveDb -Destination $rehDb -Force
       foreach ($side in @('-wal', '-shm')) {
         $sp = "$liveDb$side"
@@ -1547,8 +1570,8 @@ elseif ($Mode -eq 'RehearseRollback') {
           Copy-Item -LiteralPath $sp -Destination "$rehDb$side" -Force
         }
       }
-      $env:BH_LEASE_DB = $rehDb
     }
+    $env:BH_LEASE_DB = $rehDb
     $psExe = (Get-Process -Id $PID).Path
     $childArgs = @('-NoProfile', '-File', $PSCommandPath,
       '-Mode', 'Rollback', '-ReleaseId', $ReleaseId,
@@ -1588,6 +1611,19 @@ elseif ($Mode -eq 'RehearseRollback') {
   if ($hashAfter -ne $hashBefore) {
     Write-Output "rehearsal FAILED: live install changed during rehearsal"
     exit 1
+  }
+  # The lease DB lives outside the hashed roots, so check it explicitly.
+  $liveDbNow = Test-Path -LiteralPath $liveDb -PathType Leaf
+  if ($liveDbNow -ne $liveDbExisted) {
+    Write-Output "rehearsal FAILED: live lease DB presence changed during rehearsal ($liveDb)"
+    exit 1
+  }
+  if ($liveDbExisted) {
+    $h1 = (Get-FileHash -LiteralPath $liveDb -Algorithm SHA256).Hash
+    if ($liveDbHashBefore -and $h1 -ne $liveDbHashBefore) {
+      Write-Output "rehearsal FAILED: live lease DB modified during rehearsal ($liveDb)"
+      exit 1
+    }
   }
   exit $code
 }

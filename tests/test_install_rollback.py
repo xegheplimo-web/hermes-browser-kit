@@ -269,6 +269,40 @@ class RehearseRollbackTests(RollbackHonestyCase):
                                                     "bhkit-rehearse-*")))
         self.assertEqual(rehearse_after, rehearse_before)
 
+    def test_manifest_release_with_broken_import_refused(self):
+        """A manifest-bearing release must satisfy its own imports, not just
+        resolution: a sealed module that raises on import is DEGRADED (PR #7).
+        """
+        self.healthy_pair()
+        rid = "0.6.0rc1+dddd0004"
+        pkg = os.path.join(self.releases, rid, "bhkit")
+        os.makedirs(pkg, exist_ok=True)
+        for m in ALL_MODULES:
+            shutil.copy(os.path.join(BHKIT_SRC, m + ".py"),
+                        os.path.join(pkg, m + ".py"))
+        _write(os.path.join(pkg, "boom.py"),
+               "import definitely_not_installed_dep\n")
+        _write(os.path.join(self.releases, rid, "manifest.json"), json.dumps({
+            "schema": 1, "version": "0.6.0rc1",
+            "files": [{"path": "bhkit/%s.py" % m}
+                      for m in list(ALL_MODULES) + ["boom"]],
+        }))
+        th = _tree_hash(pkg)
+        self.write_pins({rid: ("0.6.0rc1", th)})
+
+        r = self.run_install("-Mode", "RehearseRollback", "-ReleaseId", rid,
+                             expect=1)
+        out = (r.stdout or "") + (r.stderr or "")
+        self.assertIn("missing required module(s)", out)
+        self.assertIn("boom", out)
+
+        # -AllowModuleLoss accepts it, but says DEGRADED out loud
+        r2 = self.run_install("-Mode", "RehearseRollback", "-ReleaseId", rid,
+                              "-AllowModuleLoss")
+        out2 = (r2.stdout or "") + (r2.stderr or "")
+        self.assertIn("DEGRADED", out2)
+        self.assertIn("boom", out2)
+
 
 class RollbackRefusalTests(RollbackHonestyCase):
     """Existing refusal behaviour must not regress."""
