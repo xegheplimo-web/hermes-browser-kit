@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -938,6 +939,202 @@ class T245VerdictToken(T243Case):
         finally:
             live.kill()
             live.wait(timeout=15)
+
+
+# --- T-246: lease-TTL-derived liveness, clock-skew guard, invalid pid --------
+# Oracle rows A1-A2, B1-B2, C1-C2, D1-D2 + the (b) live-lease proof. The old
+# _REGISTRY_HB_FRESH=120s constant is gone: a dead pid's row is "over" only
+# when now > heartbeat + _CLOCK_SKEW AND now > every lease expiry attributable
+# to that pid (clamped to the _TTL_MAX ceiling). Every unknown -> keep.
+class T246Liveness(T243Case):
+
+    def _dead_plausible_pid(self):
+        """A pid _pid_alive reports dead AND _pid_plausible accepts."""
+        p = self._dead_pid()
+        if lease._pid_plausible(p):
+            return p
+        # _dead_pid()'s 0x7FFFFFFF fallback is implausible on nt; use an
+        # even pid beyond any real allocation instead.
+        return 0x7FFFFFFE if os.name == "nt" else 4194302
+
+    def _lease_row(self, owner_run_id, expires_at, created_at, epoch=1):
+        """Insert a lease row directly (full control over times/run_id)."""
+        con = lease._connect()
+        try:
+            con.execute(
+                "INSERT OR REPLACE INTO leases"
+                "(instance,target_id,epoch,owner_run_id,expires_at,depth,"
+                "created_at) VALUES(?,?,?,?,?,1,?)",
+                ("t246-inst", "t246-tab", epoch, owner_run_id,
+                 float(expires_at), float(created_at)))
+            con.commit()
+        finally:
+            con.close()
+
+    def _attributed(self, pid, tag):
+        return "%s:%d:%s" % (socket.gethostname(), int(pid), tag)
+
+    # A1: live lease (TTL=600) keeps a dead pid's row even with a heartbeat
+    # older than both the removed 120s constant and the 300s skew bound.
+    # "pid sống" is modelled as the lease owner still inside its TTL: a
+    # literally-live pid is kept by _pid_alive under BOTH versions and can
+    # never show the red->green delta (see NOTES-t246.md).
+    def test_a1_live_lease_ttl_keeps_row_in_use(self):
+        rel = self._release_dir("rel-t246-a1")
+        pid = self._dead_plausible_pid()
+        now = time.time()
+        self._registry_row(pid, rel, heartbeat=now - 599)
+        self._lease_row(self._attributed(pid, "t246a1"),
+                        expires_at=now + 600, created_at=now - 1)
+        res = lease.release_in_use(rel)
+        self.assertTrue(res["in_use"], res)
+        code, _out, _err = self._cli_release_in_use(
+            os.environ["BH_LEASE_DB"], rel)
+        self.assertEqual(code, 0, "caller-level: dir must be kept")
+
+    # A2: same shape, TTL=30 already 40s past -> expired -> collectable.
+    def test_a2_expired_attributed_lease_is_collectable(self):
+        rel = self._release_dir("rel-t246-a2")
+        pid = self._dead_plausible_pid()
+        now = time.time()
+        self._registry_row(pid, rel, heartbeat=now - 599)
+        self._lease_row(self._attributed(pid, "t246a2"),
+                        expires_at=now - 10, created_at=now - 40)
+        res = lease.release_in_use(rel)
+        self.assertFalse(res["in_use"], res)
+        code, _out, _err = self._cli_release_in_use(
+            os.environ["BH_LEASE_DB"], rel)
+        self.assertEqual(code, 1, "expired lease -> GC allowed")
+
+    # B1: heartbeat in the future is corrupt data -> keep, reason clock_skew.
+    def test_b1_future_heartbeat_is_clock_skew_keep(self):
+        rel = self._release_dir("rel-t246-b1")
+        pid = self._dead_plausible_pid()
+        self._registry_row(pid, rel, heartbeat=time.time() + 7200)
+        res = lease.release_in_use(rel)
+        self.assertTrue(res["in_use"], res)
+        self.assertEqual(res.get("reason"), "clock_skew", res)
+        code, _out, _err = self._cli_release_in_use(
+            os.environ["BH_LEASE_DB"], rel)
+        self.assertEqual(code, 0)
+
+    # B2: dead pid + no lease + heartbeat beyond the skew bound -> collectable.
+    # NOTE: the card's literal "now - 10" sits INSIDE the 300s skew window —
+    # req1's own formula keeps such rows (see test_b2_oracle_literal and
+    # NOTES-t246.md). This test exercises the collectable path the row means.
+    def test_b2_dead_pid_overdue_data_collectable(self):
+        rel = self._release_dir("rel-t246-b2")
+        pid = self._dead_plausible_pid()
+        self._registry_row(
+            pid, rel,
+            heartbeat=time.time() - (lease._CLOCK_SKEW + 60))
+        res = lease.release_in_use(rel)
+        self.assertFalse(res["in_use"], res)
+        code, _out, _err = self._cli_release_in_use(
+            os.environ["BH_LEASE_DB"], rel)
+        self.assertEqual(code, 1)
+
+    # B2 literal: heartbeat = now - 10 is still inside heartbeat+SKEW, so
+    # req1 keeps the row. Pins the implemented contract for the card's exact
+    # input (card-internal inconsistency documented in NOTES-t246.md).
+    def test_b2_oracle_literal_recent_hb_kept(self):
+        rel = self._release_dir("rel-t246-b2lit")
+        pid = self._dead_plausible_pid()
+        self._registry_row(pid, rel, heartbeat=time.time() - 10)
+        res = lease.release_in_use(rel)
+        self.assertTrue(res["in_use"], res)
+
+    # C1: pid that cannot exist on this platform -> unknown -> keep.
+    # Invalid pid never speeds GC and never concludes "dead".
+    def test_c1_implausible_pid_is_unknown_keep(self):
+        rel = self._release_dir("rel-t246-c1")
+        odd = 12345 if os.name == "nt" else 99999999
+        with mock.patch.object(os, "name", "nt"):
+            self._registry_row(odd, rel, heartbeat=time.time() - 86400)
+            res = lease.release_in_use(rel)
+        self.assertTrue(res["in_use"], res)
+        self.assertIn("unknown", res.get("reason") or "", res)
+        code, _out, _err = self._cli_release_in_use(
+            os.environ["BH_LEASE_DB"], rel)
+        self.assertEqual(code, 0)
+
+    # C2: pid 4 (System) is valid AND alive all boot -> forged row pins until
+    # reboot. KNOWN LIMITATION, not a bug — documented in NOTES-t246.md.
+    @unittest.skipUnless(os.name == "nt", "pid 4 is the Windows System pid")
+    def test_c2_pid4_alive_known_limitation(self):
+        rel = self._release_dir("rel-t246-c2")
+        self._registry_row(4, rel, heartbeat=time.time() - 86400)
+        res = lease.release_in_use(rel)
+        self.assertTrue(res["in_use"], res)
+        self.assertIn(4, res["pids"])
+
+    # D1: lease_acquire refuses ttl > _TTL_MAX without creating a lease row.
+    def test_d1_lease_acquire_rejects_ttl_above_max(self):
+        res = lease.lease_acquire("t246-d1", run_id="t246-d1", ttl=99999)
+        self.assertEqual(res, {"ok": False, "outcome": "TTL_TOO_LARGE"})
+        self.assertEqual(lease.lease_status("t246-d1")["count"], 0, res)
+        # boundary: exactly _TTL_MAX is still allowed
+        ok = lease.lease_acquire("t246-d1b", run_id="t246-d1b",
+                                 ttl=lease._TTL_MAX)
+        self.assertTrue(ok["ok"], ok)
+        lease.lease_release(ok["epoch"])
+
+    # D2: expires_at forged to now + 10*_TTL_MAX is clamped to
+    # min(created_at, now) + _TTL_MAX before comparison — the clamp bound
+    # equals the acquire ceiling so it cannot cut a valid lease.
+    def test_d2_gc_clamps_tampered_expires_at(self):
+        rel = self._release_dir("rel-t246-d2")
+        pid = self._dead_plausible_pid()
+        now = time.time()
+        self._registry_row(pid, rel, heartbeat=now - 599)
+        # created 100s ago -> clamp = now-100+3600 = now+3500 -> still live
+        self._lease_row(self._attributed(pid, "t246d2a"),
+                        expires_at=now + 10 * lease._TTL_MAX,
+                        created_at=now - 100)
+        res = lease.release_in_use(rel)
+        self.assertTrue(res["in_use"], res)
+        # created 4000s ago -> clamp = now-4000+3600 = now-400 -> past ->
+        # the forged expiry no longer counts -> collectable
+        rel2 = self._release_dir("rel-t246-d2b")
+        pid2 = self._dead_plausible_pid()
+        self._registry_row(pid2, rel2, heartbeat=now - 599)
+        self._lease_row(self._attributed(pid2, "t246d2b"),
+                        expires_at=now + 10 * lease._TTL_MAX,
+                        created_at=now - 4000)
+        res2 = lease.release_in_use(rel2)
+        self.assertFalse(res2["in_use"], res2)
+
+    # (b) a still-valid lease that could belong to a live pid blocks GC even
+    # with no registry row proving the pid idle (e.g. register() failed).
+    def test_live_lease_without_registry_row_keeps_dir(self):
+        rel = self._release_dir("rel-t246-g1")
+        now = time.time()
+        self._lease_row(self._attributed(os.getpid(), "t246g1"),
+                        expires_at=now + 300, created_at=now)
+        res = lease.release_in_use(rel)
+        self.assertTrue(res["in_use"], res)
+
+    # ...but a live lease whose owner is registered to a DIFFERENT release
+    # is provably not using this dir -> collectable.
+    def test_live_lease_registered_elsewhere_does_not_block(self):
+        rel = self._release_dir("rel-t246-g2")
+        other = self._release_dir("rel-t246-g2-other")
+        now = time.time()
+        self._registry_row(os.getpid(), other, heartbeat=now)
+        self._lease_row(self._attributed(os.getpid(), "t246g2"),
+                        expires_at=now + 300, created_at=now)
+        res = lease.release_in_use(rel)
+        self.assertFalse(res["in_use"], res)
+
+    # a live lease whose run_id cannot be attributed to any pid could belong
+    # to anyone -> cannot prove idle -> keep.
+    def test_unattributed_live_lease_keeps_dir(self):
+        rel = self._release_dir("rel-t246-g3")
+        now = time.time()
+        self._lease_row("custom-run-id-no-pid",
+                        expires_at=now + 300, created_at=now)
+        res = lease.release_in_use(rel)
+        self.assertTrue(res["in_use"], res)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,13 @@ import uuid
 
 _LEASE_TTL = 15.0
 
+# Ceiling on lease TTL (T-246): liveness is derived from lease expiry, so an
+# unbounded ttl would let one acquire pin a release dir (and its registry
+# row) for as long as the forger likes. ``lease_acquire`` refuses
+# ``ttl > _TTL_MAX``; the GC-side clamp in ``_lease_horizon`` uses the SAME
+# bound so it can never cut a legitimately acquired lease (fail-open).
+_TTL_MAX = 3600.0
+
 # DB schema version tracked in ``PRAGMA user_version`` (additive migrations
 # only): 1 = leases + lease_epochs (T-216 baseline; old DBs report 0 and are
 # migrated forward), 2 = + registry (T-219a deploy registry).
@@ -160,11 +167,16 @@ def _connect():
 # release dir with live pids is never GC'd (D-019).
 
 
-# Registry heartbeat freshness window (T-244). A dead pid whose heartbeat is
-# newer than this may be a just-died owner or a reused pid — ambiguous, so the
-# release dir is kept. Beyond it the row is provably stale and a dead pid no
-# longer blocks GC. Pid liveness alone still blocks GC at any heartbeat age.
-_REGISTRY_HB_FRESH = 120.0
+# Clock-skew bound for registry time data (T-246). There is no heartbeat
+# daemon — expiry is TTL-based — so a registry row's "still possibly active"
+# horizon is derived from the leases attributable to its pid, not from a
+# fixed freshness constant. ``_CLOCK_SKEW`` is only a consistency bound:
+# a heartbeat more than this far in the future is corrupt data (clock jump,
+# sleep/resume, cross-namespace write), not "fresh" — the row is kept as
+# indeterminate (reason ``clock_skew``). For a provably dead pid the row is
+# "over" only once ``now`` passes BOTH ``heartbeat + _CLOCK_SKEW`` AND the
+# latest clamped ``expires_at`` of every lease attributable to that pid.
+_CLOCK_SKEW = 300.0
 
 
 def _self_release():
@@ -319,16 +331,59 @@ def registry_snapshot():
     return {"registry": reg, "count": len(reg)}
 
 
-def release_in_use(release_dir):
-    """Is ``release_dir`` still used by a live pid per the registry?
+def _lease_rows(con):
+    """All lease rows as ``(owner_run_id, expires_at, created_at)``.
 
-    ``{in_use, pids, release_dir}`` — a row counts only when its recorded
-    ``release_dir`` resolves to this directory AND the pid is still alive
-    OR its heartbeat is still fresh: a just-died owner and a reused pid
-    are indistinguishable, so GC may delete only when the pid is dead AND
-    the heartbeat is overdue. Dead-pid rows never block GC past the
-    freshness window (crash without deregister stays safe), and rows with
-    impossible pids are forged data — their heartbeats earn no trust.
+    A registry-only DB (hand-built or pre-lease schema) has no ``leases``
+    table — that reads as "no leases", not "unreadable".
+    """
+    try:
+        return con.execute(
+            "SELECT owner_run_id, expires_at, created_at FROM leases"
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return []
+        raise
+
+
+def _lease_horizon(expires_at, created_at, now):
+    """Latest instant a lease can still be live, clamped to the TTL ceiling.
+
+    ``expires_at`` is untrusted input: a row edited to ``now + 10*_TTL_MAX``
+    must not pin a release dir. The clamp bound equals the ``lease_acquire``
+    ceiling (``_TTL_MAX``) so it can never cut a legitimately acquired lease.
+    Unparseable times cannot prove the past — treated as still live (keep).
+    """
+    try:
+        exp = float(expires_at)
+        cre = float(created_at)
+    except (TypeError, ValueError):
+        return now + _TTL_MAX
+    return min(exp, min(cre, now) + _TTL_MAX)
+
+
+def release_in_use(release_dir):
+    """Is ``release_dir`` still used — provably?
+
+    ``{in_use, pids, release_dir, reason}``. A dir is collectable only when
+    ALL THREE are proven (T-246): (a) no live pid is registered for it,
+    (b) no still-valid lease could belong to a live pid, and (c) the time
+    data read is consistent (no heartbeat beyond ``_CLOCK_SKEW`` into the
+    future). Every "unknown" keeps the dir:
+
+    - pid alive -> keep (``alive``); pid plausible + liveness "dead" -> the
+      row is "over" only once ``now`` passes ``heartbeat + _CLOCK_SKEW`` AND
+      the latest clamped ``expires_at`` of every lease attributable to that
+      pid (no attributable lease -> heartbeat bound alone);
+    - heartbeat ``> now + _CLOCK_SKEW`` -> corrupt data -> keep
+      (``clock_skew``) — never a permanent pin, never a delete;
+    - pid failing ``_pid_plausible`` (odd on Windows, <= 0, beyond pid_max,
+      unparseable) -> ``unknown`` -> keep: an invalid pid earns no
+      heartbeat trust but is never concluded dead, so it can only slow GC,
+      never speed it up;
+    - a live lease unattributable to a pid, or attributable to a pid with
+      no registry row pointing elsewhere -> keep (``lease-*``).
 
     Fail closed: a registry that cannot be read — missing, corrupt,
     locked, or unwritable — cannot prove the dir idle, so it reports
@@ -336,7 +391,8 @@ def release_in_use(release_dir):
     """
     target = os.path.normpath(os.path.abspath(str(release_dir)))
     unreadable = {"in_use": True, "pids": [],
-                  "release_dir": str(release_dir)}
+                  "release_dir": str(release_dir),
+                  "reason": "registry-unreadable"}
     try:
         if not os.path.isfile(_db_path()):
             return unreadable
@@ -345,19 +401,75 @@ def release_in_use(release_dir):
             rows = con.execute(
                 "SELECT pid,release_dir,heartbeat FROM registry"
             ).fetchall()
+            leases = _lease_rows(con)
         finally:
             con.close()
         now = time.time()
-        live = [
-            pid for pid, rel, heartbeat in rows
-            if rel
-            and os.path.normpath(os.path.abspath(rel)) == target
-            and (_pid_alive(pid)
-                 or (_pid_plausible(pid)
-                     and now - float(heartbeat or 0) < _REGISTRY_HB_FRESH))
-        ]
-        return {"in_use": bool(live), "pids": sorted(live),
-                "release_dir": str(release_dir)}
+        # pid -> furthest clamped lease horizon. The registry is host-blind
+        # (pid PRIMARY KEY), so a lease attributable to pid N on ANY host
+        # may belong to the process that wrote registry row N.
+        horizon = {}
+        live_leases = []
+        for owner, exp, cre in leases:
+            hz = _lease_horizon(exp, cre, now)
+            parsed = _run_id_pid(owner)
+            if parsed is not None and hz > horizon.get(parsed[1],
+                                                     float("-inf")):
+                horizon[parsed[1]] = hz
+            live_leases.append((parsed, hz))
+        # pid -> registered release_dirs, for the "provably elsewhere" check
+        pid_dirs = {}
+        for pid, rel, _heartbeat in rows:
+            pid_dirs.setdefault(pid, []).append(rel)
+
+        live = set()
+        reasons = set()
+        for pid, rel, heartbeat in rows:
+            if not rel or os.path.normpath(os.path.abspath(rel)) != target:
+                continue
+            try:
+                hb = float(heartbeat or 0)
+            except (TypeError, ValueError):
+                raise  # corrupt time data -> unreadable -> keep
+            if hb > now + _CLOCK_SKEW:
+                live.add(pid)
+                reasons.add("clock_skew")
+            elif not _pid_plausible(pid):
+                live.add(pid)
+                reasons.add("unknown-pid")
+            elif _pid_alive(pid):
+                live.add(pid)
+                reasons.add("alive")
+            else:
+                hz = horizon.get(int(pid))
+                if now > hb + _CLOCK_SKEW and (hz is None or now > hz):
+                    continue  # provably over: dead pid, consistent data
+                live.add(pid)
+                reasons.add("active")
+        if not live:
+            # (b) no registry row blocks — but a still-valid lease could
+            # belong to a live pid that never registered (register() is
+            # best-effort) or registered a different release.
+            for parsed, hz in live_leases:
+                if hz <= now:
+                    continue
+                if parsed is None:
+                    reasons.add("lease-unattributed")
+                    break
+                owner_pid = parsed[1]
+                elsewhere = any(
+                    r and os.path.normpath(os.path.abspath(r)) != target
+                    for r in pid_dirs.get(owner_pid, ()))
+                if not elsewhere:
+                    live.add(owner_pid)
+                    reasons.add("lease-active")
+                    break
+        reason = None
+        if reasons:
+            reason = ("clock_skew" if "clock_skew" in reasons
+                      else "+".join(sorted(reasons)))
+        return {"in_use": bool(reasons), "pids": sorted(live),
+                "release_dir": str(release_dir), "reason": reason}
     except Exception:
         return unreadable
 
@@ -442,7 +554,11 @@ def lease_acquire(target_id, run_id=None, ttl=15.0, wait=0.0):
     ``{ok: False, outcome: "LEASE_CONFLICT", owner_run_id, expires_at}``.
     ``run_id`` defaults to the process run id (env ``BH_RUN_ID`` else
     ``host:pid:uuid8``). ``wait`` seconds of retry before reporting conflict.
+    ``ttl > _TTL_MAX`` is refused up front (``TTL_TOO_LARGE``) — liveness is
+    TTL-derived, so an unbounded ttl could pin a release dir indefinitely.
     """
+    if float(ttl) > _TTL_MAX:
+        return {"ok": False, "outcome": "TTL_TOO_LARGE"}
     run_id = run_id or _run_id()
     # T-219a registry: a process acquiring a lease is running a release —
     # register BEFORE the attempt so a contender waiting in the retry loop
