@@ -95,7 +95,12 @@ $script:LeaseOld219 = Get-GitFile '45ec2da:kit/bhkit/lease.py' `
   (Join-Path $script:TmpDir 'lease-45ec2da.py')      # T-219a original (~0.5.0 era)
 $script:InstallerOldPath = Join-Path $script:TmpDir 'install-bhkit-old.ps1'
 $script:InstallerOldSrc = $null
-if (Get-GitFile 'HEAD:scripts/install-bhkit.ps1' $script:InstallerOldPath) {
+# Pinned to d73d027 (T-245 verdict installer, pre-quarantine): a REAL previous
+# installer -- it deletes in place via Remove-Release and has no Quarantine-*
+# functions, so the 2x2 "old installer" cells genuinely differ from the new
+# one. HEAD would be the same file as the worktree installer and the cells
+# would measure nothing.
+if (Get-GitFile 'd73d027:scripts/install-bhkit.ps1' $script:InstallerOldPath) {
   $script:InstallerOldSrc = Get-Content -LiteralPath $script:InstallerOldPath -Raw -Encoding UTF8
 }
 
@@ -251,8 +256,10 @@ function Set-RegistryHeartbeat([string]$db, [int]$rowPid, [double]$hbEpoch) {
 }
 
 function Add-LeaseRow([string]$db, [string]$ownerRunId, [double]$expiresIn = 300, [string]$target = 't') {
-  # leases(instance,target_id,epoch,owner_run_id,expires_at,depth,created_at)
-  & $script:PyExe -c 'import sqlite3,sys,time;con=sqlite3.connect(sys.argv[1]);con.execute(''INSERT OR REPLACE INTO leases VALUES(?,?,?,?,?,?,?)'',(sys.argv[2],sys.argv[3],1,sys.argv[4],time.time()+float(sys.argv[5]),1,time.time()));con.commit();con.close()' $db 'inst' $target $ownerRunId $expiresIn
+  # leases(instance,target_id,epoch,owner_run_id,expires_at,depth,created_at
+  # [,renewed_at]) -- named columns so the insert works on both the pre-T-252
+  # 7-column table and the migrated 8-column one.
+  & $script:PyExe -c 'import sqlite3,sys,time;con=sqlite3.connect(sys.argv[1]);con.execute(''INSERT OR REPLACE INTO leases(instance,target_id,epoch,owner_run_id,expires_at,depth,created_at) VALUES(?,?,?,?,?,?,?)'',(sys.argv[2],sys.argv[3],1,sys.argv[4],time.time()+float(sys.argv[5]),1,time.time()));con.commit();con.close()' $db 'inst' $target $ownerRunId $expiresIn
   if ($LASTEXITCODE -ne 0) { throw "harness: cannot insert lease row" }
 }
 
@@ -680,6 +687,29 @@ function Invoke-Case245b([string]$name) {
         $res = Finish-XyCase $l $true $true "sentinel_pid=$spid hb=+1h"
         return @{ pass = $res.pass; detail = $res.detail }
       }
+      'quarantine-mtime' {
+        # T-252 BUG3: Directory.Move PRESERVES LastWriteTimeUtc -- a release
+        # already older than the 7d purge window landed in .gc instantly
+        # purgable, bypassing the review window. Quarantine-Release must
+        # restamp the destination's mtime to now (or report
+        # 'timestamp-failed'); the purge must then leave it alone.
+        $env:BH_LEASE_DB = Join-Path $root 'state\lease.sqlite'
+        New-LeaseDb $env:BH_LEASE_DB
+        $l = New-GcLayoutXY $root $null $null
+        (Get-Item -LiteralPath $l.y -Force).LastWriteTimeUtc = [DateTime]::UtcNow.AddDays(-30)
+        $q = Quarantine-Release $l.y
+        $dst = $q.dest
+        $fresh = $false
+        if ($dst -and (Test-Path -LiteralPath $dst -PathType Container)) {
+          $age = ([DateTime]::UtcNow - (Get-Item -LiteralPath $dst -Force).LastWriteTimeUtc).TotalSeconds
+          $fresh = ($age -ge -60 -and $age -le 60)
+        }
+        $purged = Invoke-QuarantinePurge
+        $survived = ($null -ne $dst) -and (Test-Path -LiteralPath $dst -PathType Container)
+        $detail = "moved=$($q.moved) reason=$($q.reason) fresh=$fresh purged=$purged survived=$survived"
+        $pass = ($q.moved -eq $true) -and ($q.reason -ne 'timestamp-failed') -and $fresh -and $survived
+        return @{ pass = $pass; detail = $detail }
+      }
       # ---- compatibility -----------------------------------------------------
       'compat-leasepy-050' {
         if (-not $script:LeaseOld219) { return @{ pass = $false; detail = 'lease-45ec2da.py unavailable (git show failed)' } }
@@ -843,7 +873,8 @@ $legacy = @('a1-corrupt-db', 'a2-db-is-dir', 'a3-missing-db', 'a4-bad-python',
 $xyCases = @('db-corrupt', 'db-is-dir', 'db-missing-ro', 'db-busy',
              'env-pyexe-missing', 'env-pyexe-wrongver', 'env-leasepy-importerr',
              'env-stale-exit', 'own-runid-deadparent', 'own-runid-arbitrary',
-             'own-sentinel-elevated', 'own-clock-plus1h', 'compat-leasepy-050')
+             'own-sentinel-elevated', 'own-clock-plus1h', 'compat-leasepy-050',
+             'quarantine-mtime')
 $special = @()
 if (-not $NoPositive)   { $special += 'positive-y' }
 if (-not $NoPurge)      { $special += 'purge' }

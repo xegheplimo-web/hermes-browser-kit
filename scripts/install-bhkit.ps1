@@ -277,6 +277,17 @@ function Quarantine-Release([string]$dir) {
     [System.IO.Directory]::Move($dir, $dst)
     $result.moved = $true
     $result.dest = $dst
+    # The rename PRESERVES LastWriteTimeUtc: restamp it or a release already
+    # older than the 7-day purge window lands in .gc instantly purgable --
+    # the review window would never exist for exactly the entries most
+    # likely to need it (T-252). A failed restamp still counts as moved,
+    # but the reason says the window is not guaranteed for this entry.
+    try {
+      (Get-Item -LiteralPath $dst -Force).LastWriteTimeUtc = [DateTime]::UtcNow
+    } catch {
+      $result.reason = 'timestamp-failed'
+      Write-Warning "quarantine: could not restamp LastWriteTimeUtc on '$dst' -- the 7-day purge window is not guaranteed: $($_.Exception.Message)"
+    }
   } catch {
     $result.reason = "rename-failed: $($_.Exception.Message)"
   }

@@ -130,6 +130,18 @@ class T243Case(unittest.TestCase):
             pass
         return 0x7FFFFFFF  # invalid pid -> certainly dead
 
+    def _dead_plausible_pid(self):
+        """A pid _pid_alive reports dead AND _pid_plausible accepts."""
+        p = self._dead_pid()
+        if lease._pid_plausible(p):
+            return p
+        # _dead_pid()'s 0x7FFFFFFF fallback is implausible on nt; use an
+        # even pid beyond any real allocation instead.
+        return 0x7FFFFFFE if os.name == "nt" else 4194302
+
+    def _attributed(self, pid, tag):
+        return "%s:%d:%s" % (socket.gethostname(), int(pid), tag)
+
     def _release_dir(self, name="rel"):
         d = os.path.join(self.tmp, name)
         os.makedirs(d, exist_ok=True)
@@ -626,15 +638,20 @@ class Branch9PidAliveAccessDenied(T243Case):
     @unittest.skipUnless(os.name == "nt", "Windows OpenProcess semantics")
     def test_access_denied_pid_blocks_gc_of_its_release(self):
         # Observable level: a registry row whose pid answers
-        # ERROR_ACCESS_DENIED must count as alive -> release kept.
+        # ERROR_ACCESS_DENIED must count as alive -> release kept. The pid
+        # must be even so _pid_plausible admits it and the decision really
+        # reaches _pid_alive (an odd pid is 'unknown-pid' -> kept WITHOUT
+        # consulting the mock — the previous version of this test proved
+        # nothing about the branch it names).
         kernel32 = ctypes.windll.kernel32
         rel = self._release_dir("rel-b9")
-        self._registry_row(4321, rel, heartbeat=time.time() - 86400)
+        self._registry_row(4322, rel, heartbeat=time.time() - 86400)
         with mock.patch.object(kernel32, "OpenProcess", return_value=0), \
                 mock.patch.object(kernel32, "GetLastError", return_value=5):
             res = lease.release_in_use(rel)
         self.assertTrue(res["in_use"], res)
-        self.assertEqual(res["pids"], [4321])
+        self.assertEqual(res["pids"], [4322])
+        self.assertEqual(res.get("reason"), "alive", res)
         code, _out, _err = self._cli_release_in_use(
             os.environ["BH_LEASE_DB"], rel)
         # NOTE: the CLI child is a separate process — the mock does not reach
@@ -948,15 +965,6 @@ class T245VerdictToken(T243Case):
 # to that pid (clamped to the _TTL_MAX ceiling). Every unknown -> keep.
 class T246Liveness(T243Case):
 
-    def _dead_plausible_pid(self):
-        """A pid _pid_alive reports dead AND _pid_plausible accepts."""
-        p = self._dead_pid()
-        if lease._pid_plausible(p):
-            return p
-        # _dead_pid()'s 0x7FFFFFFF fallback is implausible on nt; use an
-        # even pid beyond any real allocation instead.
-        return 0x7FFFFFFE if os.name == "nt" else 4194302
-
     def _lease_row(self, owner_run_id, expires_at, created_at, epoch=1):
         """Insert a lease row directly (full control over times/run_id)."""
         con = lease._connect()
@@ -970,9 +978,6 @@ class T246Liveness(T243Case):
             con.commit()
         finally:
             con.close()
-
-    def _attributed(self, pid, tag):
-        return "%s:%d:%s" % (socket.gethostname(), int(pid), tag)
 
     # A1: live lease (TTL=600) keeps a dead pid's row even with a heartbeat
     # older than both the removed 120s constant and the 300s skew bound.
@@ -1135,6 +1140,122 @@ class T246Liveness(T243Case):
                         expires_at=now + 300, created_at=now)
         res = lease.release_in_use(rel)
         self.assertTrue(res["in_use"], res)
+
+
+# --- T-252: PR #4 review fixes --------------------------------------------------
+# BUG1: ``_run_id_pid`` must parse ``host:pid:tail`` LEFT to right — the host
+# component can never contain a colon but the tail may. With ``rsplit``,
+# ``h:1234:17:worker`` yielded host="h:1234", pid=17: the row read as
+# "attributable to a pid that is not ours", so _registry_release_if_idle
+# DELETED a live process's registry row and GC could quarantine the release
+# dir it runs from.
+# BUG2: ``_lease_horizon`` anchored at ``created_at`` only — ``lease_renew``
+# never touched it, so a lease acquired more than ``_TTL_MAX`` ago and then
+# renewed had its clamp land in the past: a live owner read collectable and
+# its release dir was quarantined underneath it. ``renewed_at`` now records
+# the last proven-live instant (stamped on acquire, refreshed on renew and
+# same-owner re-acquire, backfilled to ``created_at`` on migration).
+class T252ReviewFixes(T243Case):
+
+    def _frozen_lease_time(self, value):
+        """lease.py sees time.time() == value; every other attr passes
+        through to the real time module (no process-wide patching)."""
+        fake = mock.Mock(wraps=time)
+        fake.time.return_value = value
+        return mock.patch.object(lease, "time", fake)
+
+    # BUG1 — run ids with a colon inside the tail still resolve the real pid.
+    def test_run_id_pid_parses_pid_from_the_left(self):
+        host = socket.gethostname()
+        pid = os.getpid()
+        rid = "%s:%d:17:worker" % (host, pid)   # colon inside the tail
+        self.assertEqual(lease._run_id_pid(rid), (host.lower(), pid))
+        # malformed / unattributable shapes still parse to None
+        for bad in ("custom-run-id",
+                    "%s:notapid:x" % host,
+                    "%s:-5:x" % host,
+                    "%s:0:x" % host,
+                    "a:b:%d:tail" % pid,
+                    ":%d:x" % pid):
+            self.assertIsNone(lease._run_id_pid(bad), bad)
+
+    # BUG1 — end to end: a live lease under a colon-tail run id keeps the
+    # owner's registry row when a different lease releases.
+    def test_registry_row_kept_for_colon_tail_run_id(self):
+        rid = "%s:%d:17:worker" % (socket.gethostname(), os.getpid())
+        a = lease.lease_acquire("t252a-a", run_id=rid, ttl=30)
+        b = lease.lease_acquire("t252a-b", run_id=rid, ttl=30)
+        self.assertTrue(a["ok"] and b["ok"], (a, b))
+        lease.lease_release(b["epoch"])   # A still live -> row must stay
+        snap = lease.registry_snapshot()
+        self.assertEqual(snap["count"], 1, snap)
+        self.assertEqual(snap["registry"][0]["pid"], os.getpid())
+        lease.lease_release(a["epoch"])
+        self.assertEqual(lease.registry_snapshot()["count"], 0)
+
+    # BUG2 — the card's required shape: acquire, advance past _TTL_MAX,
+    # renew, then release_in_use must still report in use. The clock is
+    # faked inside lease.py only: acquire at t0, renew at t0+3500 (inside
+    # the first TTL), evaluate at t0+3700 — beyond created_at+_TTL_MAX but
+    # inside renewed_at+_TTL_MAX.
+    def test_renewed_lease_stays_in_use_past_ttl_max(self):
+        rel = self._release_dir("rel-t252-renew")
+        pid = self._dead_plausible_pid()
+        t0 = time.time()
+        rid = self._attributed(pid, "t252r")
+        with self._frozen_lease_time(t0):
+            a = lease.lease_acquire("t252-renew", run_id=rid,
+                                    ttl=lease._TTL_MAX)
+            self.assertTrue(a["ok"], a)
+        # the (dead) owner's heartbeat went overdue long before t0+3700
+        self._registry_row(pid, rel, heartbeat=t0)
+        with self._frozen_lease_time(t0 + 3500):
+            rn = lease.lease_renew(a["epoch"], ttl=lease._TTL_MAX)
+            self.assertTrue(rn["ok"], rn)
+        with self._frozen_lease_time(t0 + 3700):
+            res = lease.release_in_use(rel)
+        self.assertTrue(res["in_use"], res)
+        # the renew stamped the lease's last-live proof
+        con = lease._connect()
+        try:
+            row = con.execute(
+                "SELECT created_at, renewed_at FROM leases WHERE epoch=?",
+                (a["epoch"],)).fetchone()
+        finally:
+            con.close()
+        self.assertAlmostEqual(row[0], t0, delta=1.0, msg=row)
+        self.assertAlmostEqual(row[1], t0 + 3500, delta=1.0, msg=row)
+
+    # BUG2 — migration: a pre-T-252 leases table gains renewed_at on
+    # _connect, backfilled to created_at (never a failure, never a lease
+    # made artificially younger/older than the data proves).
+    def test_renewed_at_column_migrates_and_backfills(self):
+        db = os.environ["BH_LEASE_DB"]
+        os.makedirs(os.path.dirname(db), exist_ok=True)
+        con = sqlite3.connect(db)
+        try:
+            con.execute(
+                "CREATE TABLE leases(instance TEXT, target_id TEXT,"
+                " epoch INTEGER, owner_run_id TEXT, expires_at REAL,"
+                " depth INTEGER, created_at REAL,"
+                " PRIMARY KEY(instance,target_id))")
+            con.execute(
+                "INSERT INTO leases VALUES('i','t',7,'r',?,1,?)",
+                (time.time() + 600, time.time() - 100))
+            con.execute("PRAGMA user_version=2")
+            con.commit()
+        finally:
+            con.close()
+        con = lease._connect()
+        try:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(leases)")}
+            self.assertIn("renewed_at", cols)
+            row = con.execute(
+                "SELECT created_at, renewed_at FROM leases").fetchone()
+            self.assertIsNotNone(row[1], row)
+            self.assertEqual(row[1], row[0], "backfill must copy created_at")
+        finally:
+            con.close()
 
 
 if __name__ == "__main__":

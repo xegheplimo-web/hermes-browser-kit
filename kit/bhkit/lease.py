@@ -39,8 +39,9 @@ _TTL_MAX = 3600.0
 
 # DB schema version tracked in ``PRAGMA user_version`` (additive migrations
 # only): 1 = leases + lease_epochs (T-216 baseline; old DBs report 0 and are
-# migrated forward), 2 = + registry (T-219a deploy registry).
-SCHEMA_VERSION = 2
+# migrated forward), 2 = + registry (T-219a deploy registry),
+# 3 = + leases.renewed_at (T-252: renew-aware GC horizon).
+SCHEMA_VERSION = 3
 
 
 def _hermes_home():
@@ -123,6 +124,12 @@ _SCHEMA = (
     " expires_at REAL NOT NULL,"
     " depth INTEGER NOT NULL DEFAULT 1,"
     " created_at REAL NOT NULL,"
+    # Last proven-live instant (T-252): acquire stamps it, lease_renew and
+    # same-owner re-acquire refresh it. The GC horizon clamps from THIS,
+    # not created_at — a lease held across renewals must not read as dead
+    # just because acquisition is > _TTL_MAX old. Nullable so hand-built
+    # rows stay valid; reads COALESCE to created_at.
+    " renewed_at REAL,"
     " PRIMARY KEY (instance, target_id));"
     "CREATE TABLE IF NOT EXISTS lease_epochs("
     " id INTEGER PRIMARY KEY AUTOINCREMENT);"
@@ -152,6 +159,16 @@ def _connect():
         # stamp catches up. Never lowers an existing (newer) stamp.
         row = con.execute("PRAGMA user_version").fetchone()
         if row is not None and int(row[0]) < SCHEMA_VERSION:
+            # v2 -> v3 (T-252): leases gains renewed_at. Backfill from
+            # created_at — a migrated lease must neither fail open (read
+            # artificially dead) nor fabricate a younger live-proof than
+            # the data holds.
+            cols = {r[1] for r in con.execute("PRAGMA table_info(leases)")}
+            if "renewed_at" not in cols:
+                con.execute(
+                    "ALTER TABLE leases ADD COLUMN renewed_at REAL")
+                con.execute(
+                    "UPDATE leases SET renewed_at=created_at")
             con.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
             con.commit()
     except Exception:
@@ -332,14 +349,21 @@ def registry_snapshot():
 
 
 def _lease_rows(con):
-    """All lease rows as ``(owner_run_id, expires_at, created_at)``.
+    """All lease rows as ``(owner_run_id, expires_at, live_at)``.
+
+    ``live_at`` is the most recent instant the lease provably existed:
+    ``created_at`` for a never-renewed lease, ``renewed_at`` once the
+    owner renewed — the GC horizon anchors at the latest proof of life,
+    never earlier (``MAX`` resists a forged-past renewed_at).
 
     A registry-only DB (hand-built or pre-lease schema) has no ``leases``
     table — that reads as "no leases", not "unreadable".
     """
     try:
         return con.execute(
-            "SELECT owner_run_id, expires_at, created_at FROM leases"
+            "SELECT owner_run_id, expires_at,"
+            " MAX(created_at, COALESCE(renewed_at, created_at))"
+            " FROM leases"
         ).fetchall()
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc).lower():
@@ -347,20 +371,23 @@ def _lease_rows(con):
         raise
 
 
-def _lease_horizon(expires_at, created_at, now):
+def _lease_horizon(expires_at, live_at, now):
     """Latest instant a lease can still be live, clamped to the TTL ceiling.
 
     ``expires_at`` is untrusted input: a row edited to ``now + 10*_TTL_MAX``
-    must not pin a release dir. The clamp bound equals the ``lease_acquire``
-    ceiling (``_TTL_MAX``) so it can never cut a legitimately acquired lease.
-    Unparseable times cannot prove the past — treated as still live (keep).
+    must not pin a release dir. The clamp anchors at ``live_at`` — the
+    last instant the lease provably lived (``created_at``, or
+    ``renewed_at`` once renewed) — with the SAME ``_TTL_MAX`` bound
+    ``lease_acquire`` enforces, so it can never cut a legitimately held
+    lease. Unparseable times cannot prove the past — treated as still
+    live (keep).
     """
     try:
         exp = float(expires_at)
-        cre = float(created_at)
+        liv = float(live_at)
     except (TypeError, ValueError):
         return now + _TTL_MAX
-    return min(exp, min(cre, now) + _TTL_MAX)
+    return min(exp, min(liv, now) + _TTL_MAX)
 
 
 def release_in_use(release_dir):
@@ -410,8 +437,8 @@ def release_in_use(release_dir):
         # may belong to the process that wrote registry row N.
         horizon = {}
         live_leases = []
-        for owner, exp, cre in leases:
-            hz = _lease_horizon(exp, cre, now)
+        for owner, exp, liv in leases:
+            hz = _lease_horizon(exp, liv, now)
             parsed = _run_id_pid(owner)
             if parsed is not None and hz > horizon.get(parsed[1],
                                                      float("-inf")):
@@ -492,9 +519,9 @@ def _acquire_once(instance, target_id, run_id, ttl):
                 # inside it): share the epoch, count depth so the inner
                 # release does not drop the outer hold, refresh expiry.
                 con.execute(
-                    "UPDATE leases SET expires_at=?, depth=depth+1"
-                    " WHERE instance=? AND target_id=?",
-                    (expires, instance, target_id),
+                    "UPDATE leases SET expires_at=?, renewed_at=?,"
+                    " depth=depth+1 WHERE instance=? AND target_id=?",
+                    (expires, now, instance, target_id),
                 )
                 con.commit()
                 return {
@@ -514,12 +541,13 @@ def _acquire_once(instance, target_id, run_id, ttl):
         epoch = int(cur.lastrowid)
         con.execute(
             "INSERT INTO leases(instance,target_id,epoch,owner_run_id,"
-            "expires_at,depth,created_at) VALUES(?,?,?,?,?,1,?)"
+            "expires_at,depth,created_at,renewed_at) VALUES(?,?,?,?,?,1,?,?)"
             " ON CONFLICT(instance,target_id) DO UPDATE SET"
             " epoch=excluded.epoch, owner_run_id=excluded.owner_run_id,"
             " expires_at=excluded.expires_at, depth=1,"
-            " created_at=excluded.created_at",
-            (instance, target_id, epoch, run_id, expires, now),
+            " created_at=excluded.created_at,"
+            " renewed_at=excluded.renewed_at",
+            (instance, target_id, epoch, run_id, expires, now, now),
         )
         con.commit()
         return {
@@ -592,7 +620,8 @@ def lease_renew(epoch, ttl=15.0):
             con.commit()
             return {"ok": False, "outcome": "LEASE_LOST"}
         con.execute(
-            "UPDATE leases SET expires_at=? WHERE epoch=?", (expires, int(epoch))
+            "UPDATE leases SET expires_at=?, renewed_at=? WHERE epoch=?",
+            (expires, now, int(epoch)),
         )
         con.execute(
             "UPDATE registry SET heartbeat=? WHERE pid=?",
@@ -758,13 +787,19 @@ def _run_id_pid(owner_run_id):
     ``None`` when the run id cannot be attributed to a pid (custom run
     ids, malformed or non-positive pids) — an unattributable live lease
     cannot prove any particular process idle.
+
+    Parses LEFT to right: the host component can never contain a colon,
+    but the tail may (``host:1234:17:worker``). ``rsplit`` would read the
+    tail's last segment as the pid — attributing the lease to a pid that
+    is not the owner's, which is the fail-OPEN direction for
+    ``_registry_release_if_idle`` (its row gets deleted while it lives).
     """
     try:
-        host, pid, _tail = str(owner_run_id).rsplit(":", 2)
-        pid = int(pid)
+        host, pid_s, _tail = str(owner_run_id).split(":", 2)
+        pid = int(pid_s)
     except (TypeError, ValueError):
         return None
-    if pid <= 0:
+    if not host or pid <= 0:
         return None
     return host.lower(), pid
 
@@ -772,7 +807,7 @@ def _run_id_pid(owner_run_id):
 def _orphaned(owner_run_id):
     """owner_run_id ``host:pid:hex`` on THIS host whose pid is dead."""
     try:
-        host, pid, _tail = str(owner_run_id).rsplit(":", 2)
+        host, pid, _tail = str(owner_run_id).split(":", 2)
     except ValueError:
         return False
     if host.lower() != socket.gethostname().lower():
