@@ -179,6 +179,14 @@ Mutation proof: copy `kit/` to a temp dir, edit one file, and run
 — the suite then imports the mutated package (`T243_LEASE_PATH` does the same
 for the standalone `lease.py` used by the two-process children).
 
+`T245VerdictToken` (T-245) covers the positive collectable verdict —
+`lease.py --verdict-token release-in-use` exit 10 only when provably idle —
+and drives `tests/gc_contract_probe.ps1`, a PowerShell harness that extracts
+the REAL `Invoke-ReleaseGC` from `scripts/install-bhkit.ps1` and runs it
+against synthetic release dirs (bad `PyExe`, stale `$LASTEXITCODE`,
+pre-T-245 `lease.py` stub, live registry rows). Windows + powershell only;
+skipped elsewhere. See `NOTES-t245.md`.
+
 ## Installer tests (Windows-only)
 
 `tests/test_deploy.py` (installer cases) and `tests/test_installer_immutability.py`

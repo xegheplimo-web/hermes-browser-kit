@@ -920,6 +920,33 @@ def selftest_cases():
     }
 
 
+def _release_in_use_verdict(release_dir):
+    """``--verdict-token`` mode (T-245): positive collectable signal only.
+
+    Exit 10 + ``{"verdict":"collectable","release_dir":<abspath>}`` ONLY
+    when the registry proves the dir idle. Every other outcome — in use,
+    unreadable registry, bad args, an internal error — prints a
+    ``{"verdict":"keep","reason":...}`` line and exits 0. Exit 1 is never a
+    verdict in this mode: nothing but 10 may be read as "delete".
+    """
+    target = os.path.normpath(os.path.abspath(str(release_dir)))
+    try:
+        res = release_in_use(release_dir)
+    except Exception as exc:
+        print(json.dumps({"verdict": "keep", "reason": "error:%s" % exc,
+                          "release_dir": target}, sort_keys=True))
+        return 0
+    if res["in_use"]:
+        reason = "in-use" if res["pids"] else "registry-unreadable"
+        print(json.dumps({"verdict": "keep", "reason": reason,
+                          "pids": res["pids"], "release_dir": target},
+                         sort_keys=True))
+        return 0
+    print(json.dumps({"verdict": "collectable", "release_dir": target},
+                     sort_keys=True))
+    return 10
+
+
 def _main(argv=None):
     """Standalone CLI — ``python path/to/lease.py <cmd>`` (installer-side).
 
@@ -933,6 +960,9 @@ def _main(argv=None):
     ap = argparse.ArgumentParser(prog="bhkit.lease")
     ap.add_argument("--db", default=None,
                     help="lease DB path (else BH_LEASE_DB / HERMES_HOME)")
+    ap.add_argument("--verdict-token", action="store_true",
+                    help="release-in-use: positive collectable verdict "
+                         "(exit 10 + JSON) instead of the 0/1 contract")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("registry-snapshot",
                    help="print the deploy registry as JSON")
@@ -947,6 +977,8 @@ def _main(argv=None):
         print(json.dumps(registry_snapshot(), indent=1, sort_keys=True))
         return 0
     if args.cmd == "release-in-use":
+        if args.verdict_token:
+            return _release_in_use_verdict(args.release_dir)
         res = release_in_use(args.release_dir)
         print(json.dumps(res, sort_keys=True))
         return 0 if res["in_use"] else 1

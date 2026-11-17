@@ -437,11 +437,37 @@ function Get-LeaseDbPath {
   return (Join-Path $home 'state\bhkit-lease.sqlite')
 }
 
+function Read-VerdictLine($out) {
+  # First stdout line that parses as a T-245 verdict JSON object, else $null.
+  # A lease.py predating --verdict-token never emits one -> caller fails closed.
+  foreach ($line in @($out)) {
+    try { $j = "$line" | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+    if ($null -ne $j -and $j.verdict) { return $j }
+  }
+  return $null
+}
+
+function Test-CollectableVerdict($verdict, [int]$code, [string]$fullDir) {
+  # T-245 positive signal: exit 10 AND verdict 'collectable' AND the verdict's
+  # release_dir resolves to the dir under review (full-path compare). Anything
+  # less -- other exit codes, unparseable output, a verdict for another dir --
+  # is a keep, never a delete.
+  if ($code -ne 10 -or $null -eq $verdict) { return $false }
+  if ($verdict.verdict -ne 'collectable' -or -not $verdict.release_dir) {
+    return $false
+  }
+  try {
+    return ([System.IO.Path]::GetFullPath([string]$verdict.release_dir) -eq $fullDir)
+  } catch { return $false }
+}
+
 function Invoke-ReleaseGC([string]$activeDir, [string]$prevDir) {
   # Keep >= $KeepReleases release dirs (floor 2, D-019); a dir is removed only
   # when it is NOT active, NOT the previous (rollback target), NOT pinned,
-  # NOT in-use per the lease registry. A release without lease.py fails
-  # closed: no liveness proof -> kept.
+  # and the release's own lease.py returns the POSITIVE collectable verdict
+  # (T-245: exit 10 + matching release_dir). Every other outcome keeps the
+  # dir -- an old lease.py, a crashed interpreter, a stale $LASTEXITCODE, an
+  # unreadable registry can never be mistaken for "delete".
   $keep = [Math]::Max(2, $KeepReleases)
   $pinned = @{}
   foreach ($p in (Read-Pins)) { $pinned[[string]$p.release_id] = $true }
@@ -463,20 +489,44 @@ function Invoke-ReleaseGC([string]$activeDir, [string]$prevDir) {
         Write-Host "keep release $($d.Name) -- no lease.py (GC fails closed)"
         continue
       }
-      & $script:PyExe $leaseCli release-in-use $d.FullName | Out-Null
-      if ($LASTEXITCODE -eq 0) {
-        Write-Host "keep release $($d.Name) -- live pid per registry"
-        continue
+      # $global:LASTEXITCODE -- a plain `$LASTEXITCODE = 0` inside a function
+      # creates a scope-local copy that SHADOWS the automatic variable (the
+      # native runner only updates the global), pinning every read to 0.
+      # $ErrorActionPreference='Continue' -- under 'Stop' PS 5.1 turns ANY
+      # native stderr write (e.g. an old lease.py's argparse usage) into a
+      # terminating NativeCommandError, which would fake "could not run" and
+      # hide the real exit code; discovery failures still reach the catch.
+      $global:LASTEXITCODE = 0
+      $prevEA = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+        $out = & $script:PyExe $leaseCli --verdict-token release-in-use $d.FullName 2>$null
+        $code = $LASTEXITCODE
+      } catch {
+        $out = $null
+        $code = -1
+      } finally {
+        $ErrorActionPreference = $prevEA
       }
-      if ($LASTEXITCODE -ne 1) {
-        Write-Host "keep release $($d.Name) -- in-use check failed (GC fails closed)"
-        continue
+      $vj = Read-VerdictLine $out
+      if (Test-CollectableVerdict $vj $code $full) {
+        Remove-Release $d.FullName
+        Write-Host "gc'd release $($d.Name) (positive collectable verdict, $($dirs.Count) -> $($dirs.Count - 1) releases)"
+        $dirs = @($dirs | Where-Object { $_.FullName -ne $d.FullName })
+        $removed = $true
+        break
       }
-      Remove-Release $d.FullName
-      Write-Host "gc'd release $($d.Name) (unpinned, no live pid, $($dirs.Count) -> $($dirs.Count - 1) releases)"
-      $dirs = @($dirs | Where-Object { $_.FullName -ne $d.FullName })
-      $removed = $true
-      break
+      if ($code -eq 10) {
+        Write-Host "keep release $($d.Name) -- collectable verdict names a different dir (GC fails closed)"
+      } elseif ($code -eq -1) {
+        Write-Host "keep release $($d.Name) -- could not run $script:PyExe (GC fails closed)"
+      } elseif ($vj -and $vj.verdict -eq 'keep') {
+        Write-Host "keep release $($d.Name) -- $($vj.reason)"
+      } elseif ($code -ne 0) {
+        Write-Host "keep release $($d.Name) -- old lease.py, no verdict token (GC disabled for this release)"
+      } else {
+        Write-Host "keep release $($d.Name) -- no collectable verdict (GC fails closed)"
+      }
     }
     if (-not $removed) { break }  # nothing GC-safe left; floor/liveness respected
   }
@@ -851,18 +901,48 @@ elseif ($Mode -eq 'MigrateLegacy') {
 
   # drain check: refuse to flip while a live pid holds the old dir open. The
   # lease registry is authoritative when present; without it -Force is required.
-  $leaseCli = $null
+  # T-245: "drained" needs the POSITIVE collectable verdict (exit 10 + matching
+  # release_dir) -- an old flat lease.py cannot emit one, so the repo copy
+  # (always verdict-capable) answers for it; anything less refuses.
   $flatLease = Join-Path $TargetDir 'lease.py'
   $repoLease = Join-Path $RepoRoot 'kit\bhkit\lease.py'
-  if (Test-Path -LiteralPath $flatLease -PathType Leaf) { $leaseCli = $flatLease }
-  elseif (Test-Path -LiteralPath $repoLease -PathType Leaf) { $leaseCli = $repoLease }
   $db = Get-LeaseDbPath
-  if ($leaseCli -and (Test-Path -LiteralPath $db -PathType Leaf)) {
-    & $script:PyExe $leaseCli --db $db release-in-use $TargetDir | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-      throw "MigrateLegacy: live pids hold '$TargetDir' open per the lease registry -- drain first, then re-run."
+  $drained = $false
+  $drainWhy = 'no verdict-capable lease.py'
+  if (Test-Path -LiteralPath $db -PathType Leaf) {
+    $full = [System.IO.Path]::GetFullPath($TargetDir)
+    foreach ($leaseCli in @($flatLease, $repoLease)) {
+      if (-not $leaseCli -or -not (Test-Path -LiteralPath $leaseCli -PathType Leaf)) { continue }
+      # $global:LASTEXITCODE + $ErrorActionPreference='Continue' -- see
+      # Invoke-ReleaseGC for why both are required to read the real exit code.
+      $global:LASTEXITCODE = 0
+      $prevEA = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+        $out = & $script:PyExe $leaseCli --db $db --verdict-token release-in-use $TargetDir 2>$null
+        $code = $LASTEXITCODE
+      } catch {
+        $out = $null
+        $code = -1
+      } finally {
+        $ErrorActionPreference = $prevEA
+      }
+      $vj = Read-VerdictLine $out
+      if ($null -eq $vj -and $code -ne 10) { continue }  # no verdict emitted -> try the next lease.py
+      if (Test-CollectableVerdict $vj $code $full) {
+        $drained = $true
+      } elseif ($vj -and $vj.reason) {
+        $drainWhy = [string]$vj.reason
+      } else {
+        $drainWhy = "no collectable verdict (exit $code)"
+      }
+      break   # a verdict-capable lease.py answered -- trust it, no fallback
     }
-    Write-Output "drain check: no live pid holds the flat dir (lease registry)"
+  }
+  if ($drained) {
+    Write-Output "drain check: no live pid holds the flat dir (lease registry, positive verdict)"
+  } elseif (Test-Path -LiteralPath $db -PathType Leaf) {
+    throw "MigrateLegacy: cannot prove '$TargetDir' is drained ($drainWhy) -- drain first, then re-run."
   } elseif (-not $Force) {
     throw "MigrateLegacy: no lease registry present to prove the flat install is drained -- re-run with -Force to proceed."
   } else {

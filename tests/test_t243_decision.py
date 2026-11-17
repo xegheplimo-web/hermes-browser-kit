@@ -680,5 +680,265 @@ class Branch10GuardStateFailClosed(T243Case):
         ag._ENABLED = None
 
 
+# --- T-245: positive collectable verdict (exit 10), exit 1 never deletes ------
+# Oracle: the installer deletes a release dir ONLY on a positive collectable
+# signal -- `lease.py --verdict-token release-in-use` exit 10 AND a verdict
+# JSON naming that dir. Every other exit/output keeps the dir. The legacy
+# 0/1 contract is unchanged for other callers. A4/A5/B1 run at real
+# PowerShell level through tests/gc_contract_probe.ps1, which extracts the
+# REAL Invoke-ReleaseGC from scripts/install-bhkit.ps1 (no mocks inside the
+# GC decision).
+PWSH = shutil.which("powershell") or shutil.which("pwsh")
+PS1 = os.path.join(REPO, "scripts", "install-bhkit.ps1")
+GC_PROBE = os.path.join(REPO, "tests", "gc_contract_probe.ps1")
+
+
+class T245VerdictToken(T243Case):
+    """`lease.py --verdict-token release-in-use` verdict contract."""
+
+    def _make_db(self):
+        """A real, readable sqlite DB with an EMPTY registry table."""
+        db = os.path.join(self.tmp, "state", "lease.sqlite")
+        os.makedirs(os.path.dirname(db), exist_ok=True)
+        con = sqlite3.connect(db)
+        try:
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS registry(pid INTEGER PRIMARY KEY,"
+                " version TEXT, release_dir TEXT,"
+                " heartbeat REAL NOT NULL, started_at REAL NOT NULL)")
+            con.commit()
+        finally:
+            con.close()
+        return db
+
+    def _cli_verdict(self, db, release_dir, lease_file=LEASE_FILE,
+                     timeout=90):
+        """`lease.py [--db db] --verdict-token release-in-use <dir>`.
+
+        Returns (exit_code, verdict_json_or_None, stdout, stderr)."""
+        cmd = [sys.executable, lease_file]
+        if db:
+            cmd += ["--db", db]
+        cmd += ["--verdict-token", "release-in-use", release_dir]
+        env = dict(os.environ)
+        env["T243_LEASE_PATH"] = lease_file
+        p = subprocess.run(cmd, capture_output=True, text=True, env=env,
+                           timeout=timeout)
+        vj = None
+        for line in p.stdout.splitlines():
+            try:
+                j = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(j, dict) and "verdict" in j:
+                vj = j
+        return p.returncode, vj, p.stdout, p.stderr
+
+    def _gc_probe(self, name):
+        return subprocess.run(
+            [PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+             GC_PROBE, "-Scenario", name, "-Python", sys.executable,
+             "-Installer", PS1],
+            capture_output=True, text=True, env=dict(os.environ),
+            timeout=180)
+
+    # A1: registry DB corrupt -> exit 0, verdict keep, dir stays
+    def test_a1_corrupt_db_verdict_keep(self):
+        db = self._make_db()
+        with open(db, "wb") as f:
+            f.write(b"this is not a sqlite database" * 4)
+        rel = self._release_dir("rel-t245-a1")
+        code, vj, out, err = self._cli_verdict(db, rel)
+        self.assertEqual(code, 0, (code, out, err))
+        self.assertIsNotNone(vj, out)
+        self.assertEqual(vj["verdict"], "keep", vj)
+        self.assertTrue(os.path.isdir(rel))
+
+    # A2: DB path is a directory -> exit 0, verdict keep
+    def test_a2_db_path_is_directory_verdict_keep(self):
+        db = self._release_dir("t245-db-as-dir")     # a dir, not a file
+        rel = self._release_dir("rel-t245-a2")
+        code, vj, out, err = self._cli_verdict(db, rel)
+        self.assertEqual(code, 0, (code, out, err))
+        self.assertIsNotNone(vj, out)
+        self.assertEqual(vj["verdict"], "keep", vj)
+        self.assertTrue(os.path.isdir(rel))
+
+    # A3: DB missing + parent read-only -> exit 0, verdict keep
+    def test_a3_missing_db_verdict_keep(self):
+        parent = os.path.join(self.tmp, "ro-db")
+        os.makedirs(parent)
+        db = os.path.join(parent, "lease.sqlite")   # never created
+        rel = self._release_dir("rel-t245-a3")
+        try:
+            os.chmod(parent, 0o555)
+        except OSError:
+            pass                                    # best effort on Windows
+        try:
+            code, vj, out, err = self._cli_verdict(db, rel)
+        finally:
+            os.chmod(parent, 0o755)
+        self.assertEqual(code, 0, (code, out, err))
+        self.assertIsNotNone(vj, out)
+        self.assertEqual(vj["verdict"], "keep", vj)
+        self.assertEqual(vj.get("reason"), "registry-unreadable", vj)
+        self.assertTrue(os.path.isdir(rel))
+
+    # A4: python cannot run -> installer keeps (never Remove-Release)
+    @unittest.skipUnless(os.name == "nt" and PWSH,
+                         "requires Windows + powershell")
+    def test_a4_python_unrunnable_installer_keeps(self):
+        r = self._gc_probe("a4-bad-python")
+        self.assertEqual(r.returncode, 0,
+                         "OUT:\n%s\nERR:\n%s" % (r.stdout, r.stderr))
+        self.assertIn("SCENARIO a4-bad-python: PASS", r.stdout)
+
+    # A5: stale $LASTEXITCODE=1 -> influences NEITHER keep NOR delete
+    @unittest.skipUnless(os.name == "nt" and PWSH,
+                         "requires Windows + powershell")
+    def test_a5_stale_lastexitcode_ignored(self):
+        r = self._gc_probe("a5-stale-exit")
+        self.assertEqual(r.returncode, 0,
+                         "OUT:\n%s\nERR:\n%s" % (r.stdout, r.stderr))
+        self.assertIn("SCENARIO a5-stale-exit: PASS", r.stdout)
+
+    # B1 pwsh level: release with a pre-T-245 lease.py -> keep + "old lease.py"
+    @unittest.skipUnless(os.name == "nt" and PWSH,
+                         "requires Windows + powershell")
+    def test_b1_old_lease_py_installer_keeps(self):
+        r = self._gc_probe("b1-old-lease")
+        self.assertEqual(r.returncode, 0,
+                         "OUT:\n%s\nERR:\n%s" % (r.stdout, r.stderr))
+        self.assertIn("SCENARIO b1-old-lease: PASS", r.stdout)
+        self.assertIn("old lease.py", r.stdout)
+
+    # B1 python level: a pre-T-245 lease.py can never emit a verdict token
+    def test_b1_old_lease_py_emits_no_verdict(self):
+        stub = os.path.join(self.tmp, "old-lease.py")
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write(
+                'import argparse, json, sys\n'
+                'ap = argparse.ArgumentParser(prog="bhkit.lease")\n'
+                'ap.add_argument("--db", default=None)\n'
+                'sub = ap.add_subparsers(dest="cmd", required=True)\n'
+                'riu = sub.add_parser("release-in-use")\n'
+                'riu.add_argument("release_dir")\n'
+                'args = ap.parse_args()\n'
+                'print(json.dumps({"in_use": False, "pids": [],'
+                ' "release_dir": args.release_dir}))\n'
+                'sys.exit(1)\n')
+        code, vj, out, err = self._cli_verdict(None, self.tmp,
+                                              lease_file=stub)
+        self.assertNotEqual(code, 10, (code, out, err))
+        self.assertIsNone(vj, "old lease.py must emit no verdict JSON")
+        self.assertEqual(code, 2, "argparse rejects --verdict-token")
+
+    # C1: truly idle (no rows, no leases) -> exit 10 + collectable verdict
+    def test_c1_idle_release_verdict_collectable(self):
+        db = self._make_db()
+        rel = self._release_dir("rel-t245-c1")
+        code, vj, out, err = self._cli_verdict(db, rel)
+        self.assertEqual(code, 10, (code, out, err))
+        self.assertIsNotNone(vj, out)
+        self.assertEqual(vj["verdict"], "collectable", vj)
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(vj["release_dir"])),
+            os.path.normcase(os.path.normpath(os.path.abspath(rel))), vj)
+
+    # C1 installer level: positive verdict -> the GC actually deletes
+    @unittest.skipUnless(os.name == "nt" and PWSH,
+                         "requires Windows + powershell")
+    def test_c1_collectable_installer_deletes(self):
+        r = self._gc_probe("c1-collectable")
+        self.assertEqual(r.returncode, 0,
+                         "OUT:\n%s\nERR:\n%s" % (r.stdout, r.stderr))
+        self.assertIn("SCENARIO c1-collectable: PASS", r.stdout)
+
+    # C2: registry row, dead pid, overdue heartbeat -> exit 10 (may delete)
+    def test_c2_dead_pid_overdue_row_verdict_collectable(self):
+        db = self._make_db()
+        rel = self._release_dir("rel-t245-c2")
+        con = sqlite3.connect(db)
+        try:
+            con.execute("INSERT INTO registry VALUES(?,?,?,?,?)",
+                        (self._dead_pid(), "t245", rel, 0.0, 0.0))
+            con.commit()
+        finally:
+            con.close()
+        code, vj, out, err = self._cli_verdict(db, rel)
+        self.assertEqual(code, 10, (code, out, err))
+        self.assertIsNotNone(vj, out)
+        self.assertEqual(vj["verdict"], "collectable", vj)
+
+    # C3: a live lease (real holder process, registry row live) -> keep
+    def test_c3_live_lease_verdict_keep(self):
+        db = self._make_db()
+        rel = self._release_dir("rel-t245-c3")
+        ready = os.path.join(self.tmp, "child-ready")
+        env = dict(os.environ)
+        env.update({
+            "T243_LEASE_PATH": LEASE_FILE,
+            "T245_READY": ready,
+            "BH_LEASE_DB": db,
+            "BH_RELEASE_DIR": rel,          # registers the holder against rel
+            "BH_CDP_URL": "http://127.0.0.1:9",
+        })
+        child = subprocess.Popen(
+            [sys.executable, "-c",
+             "import importlib.util,os,sys,time\n"
+             "spec=importlib.util.spec_from_file_location("
+             "'l',os.environ['T243_LEASE_PATH'])\n"
+             "m=importlib.util.module_from_spec(spec)\n"
+             "spec.loader.exec_module(m)\n"
+             "r=m.lease_acquire('t245-tab',ttl=60)\n"
+             "assert r.get('ok'), r\n"
+             "open(os.environ['T245_READY'],'w').write('1')\n"
+             "time.sleep(60)\n"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.time() + 20
+            while not os.path.exists(ready) and time.time() < deadline:
+                self.assertIsNone(child.poll(), "lease-holder child died")
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(ready),
+                            "child never acquired its lease")
+            code, vj, out, err = self._cli_verdict(db, rel)
+        finally:
+            child.kill()
+            child.wait(timeout=15)
+        self.assertEqual(code, 0, (code, out, err))
+        self.assertIsNotNone(vj, out)
+        self.assertEqual(vj["verdict"], "keep", vj)
+        self.assertEqual(vj.get("reason"), "in-use", vj)
+        # the holder registers its own os.getpid(); a venv python.exe can
+        # re-exec, so Popen.pid is the launcher and the holder a grandchild
+        self.assertTrue(vj.get("pids"), vj)
+
+    # regression guard: the legacy 0/1 contract must survive unchanged --
+    # other callers (pre-T-245 installers) still read exit 0/1, never 10
+    def test_legacy_release_in_use_contract_unchanged(self):
+        db = self._make_db()
+        rel = self._release_dir("rel-t245-legacy")
+        p = subprocess.run(
+            [sys.executable, LEASE_FILE, "--db", db,
+             "release-in-use", rel],
+            capture_output=True, text=True, timeout=90)
+        self.assertEqual(p.returncode, 1,
+                         "legacy not-in-use still exits 1 (other callers)")
+        live = subprocess.Popen(
+            [sys.executable, "-c", "import time;time.sleep(30)"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self._registry_row(live.pid, rel)
+            p2 = subprocess.run(
+                [sys.executable, LEASE_FILE, "--db", db,
+                 "release-in-use", rel],
+                capture_output=True, text=True, timeout=90)
+            self.assertEqual(p2.returncode, 0, "legacy in-use still exits 0")
+        finally:
+            live.kill()
+            live.wait(timeout=15)
+
+
 if __name__ == "__main__":
     unittest.main()
