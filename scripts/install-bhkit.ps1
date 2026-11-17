@@ -189,6 +189,41 @@ function Get-Sha256Hex([string]$path) {
   return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
 }
 
+function Get-TreeHashDiff([string]$srcPkg, [string]$dstPkg) {
+  # Human-readable drift report: up to 10 entries of
+  #   only-in-source / only-in-staging / differs (+ sizes)
+  # appended to the staging hash drift error.
+  $src = @{}
+  $dst = @{}
+  foreach ($f in @(Get-ChildItem -LiteralPath $srcPkg -Recurse -File)) {
+    $rel = (Get-RelativePath $srcPkg $f.FullName) -replace '\', '/'
+    if (($rel -split '/') -contains '__pycache__') { continue }
+    if ($f.Name.ToLowerInvariant().EndsWith('.pyc')) { continue }
+    if (Test-IsRootArtifact $srcPkg $f) { continue }
+    $src[$rel] = $f
+  }
+  foreach ($f in @(Get-ChildItem -LiteralPath $dstPkg -Recurse -File)) {
+    $rel = (Get-RelativePath $dstPkg $f.FullName) -replace '\', '/'
+    $dst[$rel] = $f
+  }
+  $lines = @()
+  foreach ($k in ($src.Keys | Sort-Object)) {
+    if (-not $dst.ContainsKey($k)) { $lines += "  only-in-source: $k"; continue }
+    $a = Get-Sha256Hex $src[$k].FullName
+    $b = Get-Sha256Hex $dst[$k].FullName
+    if ($a -ne $b) {
+      $lines += "  differs: $k ($($src[$k].Length) vs $($dst[$k].Length) bytes)"
+    }
+  }
+  foreach ($k in ($dst.Keys | Sort-Object)) {
+    if (-not $src.ContainsKey($k)) { $lines += "  only-in-staging: $k" }
+  }
+  if ($lines.Count -eq 0) { return "" }
+  $shown = @($lines | Select-Object -First 10)
+  $more = if ($lines.Count -gt 10) { "`n  ... $($lines.Count - 10) more" } else { "" }
+  return "`n" + ($shown -join "`n") + $more
+}
+
 function Get-TreeHash([string]$packageDir, [System.IO.FileInfo[]]$files = $null) {
   # CANONICAL tree hash (D-052). $packageDir is the bhkit package dir
   # (<release>\bhkit for a release, <TargetDir> for a flat install).
@@ -1160,8 +1195,10 @@ if ($Mode -eq 'Build') {
       $count = Copy-PackageFiles $SourceBhkit (Join-Path $staging 'bhkit') $srcFiles
       $stageHash = Get-TreeHash (Join-Path $staging 'bhkit')
       if ($stageHash -ne $srcHash) {
+        # Say WHICH file drifted: a bare hash pair cost a full CI round trip.
+        $diag = Get-TreeHashDiff $SourceBhkit (Join-Path $staging 'bhkit')
         Remove-Staging $staging
-        throw "staging hash drift ($stageHash != $srcHash) -- aborting before seal."
+        throw "staging hash drift ($stageHash != $srcHash) -- aborting before seal.$diag"
       }
       Write-ReleaseManifest $staging $Version $newId $srcHash
       [System.IO.Directory]::Move($staging, $ReleaseDir)
