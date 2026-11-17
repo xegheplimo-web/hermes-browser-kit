@@ -178,6 +178,17 @@ function Get-ActiveReleaseId {
   } catch { return $null }
 }
 
+function Get-Sha256Hex([string]$path) {
+  # SHA-256 through .NET instead of Get-FileHash: that cmdlet ships in
+  # Microsoft.PowerShell.Utility and is NOT resolvable on every host (CI runners
+  # whose PSModulePath omits it), where every hash step aborted with
+  # "Get-FileHash is not recognized". Hashing must not depend on module autoload.
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $fs = [System.IO.File]::OpenRead($path)
+  try { $bytes = $sha.ComputeHash($fs) } finally { $fs.Dispose(); $sha.Dispose() }
+  return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+}
+
 function Get-TreeHash([string]$packageDir, [System.IO.FileInfo[]]$files = $null) {
   # CANONICAL tree hash (D-052). $packageDir is the bhkit package dir
   # (<release>\bhkit for a release, <TargetDir> for a flat install).
@@ -199,7 +210,7 @@ function Get-TreeHash([string]$packageDir, [System.IO.FileInfo[]]$files = $null)
     $rel = $f.FullName.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/'
     if (($rel -split '/') -contains '__pycache__') { continue }
     if ((Test-IsRootArtifact $root $f) -or $f.Name.ToLowerInvariant().EndsWith('.pyc')) { continue }
-    $byPath[$rel] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $byPath[$rel] = Get-Sha256Hex $f.FullName
   }
   $paths = @($byPath.Keys)
   [Array]::Sort($paths, [System.StringComparer]::Ordinal)
@@ -218,7 +229,7 @@ function Write-ReleaseManifest([string]$releaseDir, [string]$ver, [string]$relea
   $total = 0
   foreach ($f in $files) {
     $rel = $f.FullName.Substring($releaseDir.Length).TrimStart('\', '/') -replace '\\', '/'
-    $sha = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sha = Get-Sha256Hex $f.FullName
     $list += [ordered]@{ path = $rel; bytes = $f.Length; sha256 = $sha }
     $total += $f.Length
   }
@@ -704,11 +715,11 @@ function Get-InstallRootHash([string[]]$roots) {
       $rroot = $root.TrimEnd('\', '/')
       foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)) {
         $rel = $f.FullName.Substring($rroot.Length).TrimStart('\', '/') -replace '\\', '/'
-        $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $h = Get-Sha256Hex $f.FullName
         $lines += "$idx/$leaf/$rel $h"
       }
     } else {
-      $h = (Get-FileHash -LiteralPath $root -Algorithm SHA256).Hash.ToLowerInvariant()
+      $h = Get-Sha256Hex $root
       $lines += "$idx/$leaf $h"
     }
   }
@@ -1558,7 +1569,7 @@ elseif ($Mode -eq 'RehearseRollback') {
     # dir, which the install-root hash does not cover (review finding, PR #7).
     $liveDb = Get-LeaseDbPath
     $liveDbExisted = Test-Path -LiteralPath $liveDb -PathType Leaf
-    $liveDbHashBefore = if ($liveDbExisted) { (Get-FileHash -LiteralPath $liveDb -Algorithm SHA256).Hash } else { '' }
+    $liveDbHashBefore = if ($liveDbExisted) { Get-Sha256Hex $liveDb } else { '' }
     $rehState = Join-Path $tmpRoot 'state'
     $null = New-Item -ItemType Directory -Path $rehState -Force
     $rehDb = Join-Path $rehState 'bhkit-lease.sqlite'
@@ -1619,7 +1630,7 @@ elseif ($Mode -eq 'RehearseRollback') {
     exit 1
   }
   if ($liveDbExisted) {
-    $h1 = (Get-FileHash -LiteralPath $liveDb -Algorithm SHA256).Hash
+    $h1 = Get-Sha256Hex $liveDb
     if ($liveDbHashBefore -and $h1 -ne $liveDbHashBefore) {
       Write-Output "rehearsal FAILED: live lease DB modified during rehearsal ($liveDb)"
       exit 1
