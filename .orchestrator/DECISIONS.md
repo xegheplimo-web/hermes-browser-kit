@@ -320,3 +320,17 @@ Devin" → lam song song.
    chot phan bo port/profile (prod / lane / test-Devin moi cai mot instance).
 2. Restore drill len **P0** cua orchestrator (D-043(c)), lam song song voi T-219a.
 3. Placeholder D-001 trong KNOWN_ISSUES: dien hoac xoa; LICENSE bo khoi danh sach.
+
+
+## D-022 (2026-11-17) - Khong deploy 0.6.0rc1: rig khong tai lap baseline
+
+**Boi canh:** Sandbox deploy 0.6.0rc1 PASS (probe 5/5, 2 release giu duoc). Nhung benchmark: 0.6.0rc1 = 8/24,
+0.5.0 doi chung = 6/24, trong khi baseline M4-A ghi 72/72. Chenh 8 vs 6 la nhieu.
+
+**Quyet dinh:**
+1. KHONG flip prod. 0.6.0rc1 dong bang tiep; sandbox giu lam bang chung duong atomic.
+2. Gate benchmark vo nghia khi rig khong tai lap baseline => mo T-240 (rig tai lap) truoc moi gate.
+3. Uu tien kien truc: tach 2 Chrome instance/profile thay vi lease (go K-002 + co lap credential);
+   action_guard chi la audit, KHONG phai sandbox vi browser_cdp raw di vong duoc.
+4. Gate thoi gian: p50 <= +25%, p95 chi bao cao.
+5. Them cong: import hygiene, atomicity cua flip, lease fail-mode (fail-closed), 24 task voi BH_GUARD=1.

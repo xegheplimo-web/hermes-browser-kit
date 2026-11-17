@@ -48,3 +48,32 @@
 - Không bật `BH_GUARD=1` cho prod (chưa có benchmark riêng cho guard; bật sai làm gãy mọi click).
 - Không nối `action_guard` vào `external-effect-gate` (hai cơ chế khác tầng; bàn riêng).
 - Không xoá worktree `t229…t239` — còn dùng để tra cứu.
+
+
+## KẾT QUẢ CHẠY THẬT (17/11, sau khi viết kế hoạch)
+
+| Bước | Kết quả |
+|---|---|
+| MigrateLegacy (sandbox) | PASS — archive `0.5.0+legacy.29502ec4`, giữ flat dir `bhkit.pre-shim-*` |
+| Build 0.6.0rc1 (sandbox) | PASS — `0.6.0rc1+fe6eb46e`, probe candidate + probe active đều PASS (manifest 11 file, lease schema 2, registry round-trip) |
+| Import từ sandbox | `0.6.0rc1`, `__file__` trong release dir |
+| Benchmark 0.6.0rc1 | **8/24 (33 %)**, 15 silent |
+| Benchmark 0.5.0 (đối chứng, prod) | **6/24 (25 %)**, 17 silent |
+| Baseline M4-A ghi trong docs | 72/72 (100 %), p50 1,43s, p95 2,62s |
+
+**⇒ G2/G3 KHÔNG đạt — nhưng không phải vì 0.6.0rc1: rig không tái lập baseline ngay trên 0.5.0.**
+
+Nghi ngờ gốc (chưa xác minh): rig chạy trên `:9222` đang mở ~20 tab người dùng ⇒ harness chọn "current tab"
+khác tab fixture; mọi bước `ok:true` nhưng state server không đổi. Baseline được đo trong profile sạch.
+
+## QUYẾT ĐỊNH: KHÔNG flip prod (D-084)
+
+1. `intercept/observe/session` giống hệt giữa 0.5.0 và 0.6.0rc1 ⇒ 0.6.0 **không thêm năng lực** cho khách.
+2. Cổng benchmark vô nghĩa khi rig không tái lập ⇒ không có bằng chứng để flip.
+3. Việc đúng trước tiên: **T-240 rig tái lập** (profile Chrome riêng, port riêng), rồi mới bàn lease/guard.
+4. Ưu tiên kiến trúc: **tách 2 instance Chrome** (prod :9222 vs lane :9223 + profile không có credential)
+   thay vì lease — gỡ K-002 và cô lập credential mạnh hơn `action_guard`.
+5. `action_guard` = audit/defence-in-depth, **không phải sandbox**: `browser_cdp` raw đi vòng được.
+6. Gate thời gian: **p50 ≤ +25 %**, p95 chỉ báo cáo (p95 trên n=24 là nhiễu).
+7. Bổ sung cổng: import hygiene · atomicity của flip (kill giữa lúc ghi) · lease fail-mode (SQLITE_BUSY → fail-closed) ·
+   một lần 24 task với `BH_GUARD=1` trước khi bật guard.
