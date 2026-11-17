@@ -28,6 +28,18 @@ bash scripts/ci-chrome.sh              # BH_CDP_PORT=9444 to change port
 `-p no:cacheprovider` if you need a pristine `git status`; coverage-gate
 already passes that flag and keeps `.coverage`/JSON in a tempdir).
 
+## Encoding: why CI can differ from local
+
+The `integration-chrome` job runs stock Python **3.12** on `windows-latest`:
+redirected std streams decode as **cp1252** and UTF-8 mode is off. Local
+Hermes pythons are newer (UTF-8 mode on), so a run can be green locally and
+red in CI purely on encoding. The observed path (T-249):
+`bhkit-run.sh` pipes the verify script into `browser_harness.run`, which
+`exec()`s `sys.stdin.read()` decoded with the *locale* codec — non-ASCII
+literals (e.g. the `…` redaction mask) mojibake before `exec` even runs.
+Two guards: `ci-chrome.sh` exports `PYTHONUTF8=1` for the whole chrome leg,
+and `tests/verify_observe.py` spells non-ASCII code literals as `\u` escapes.
+
 ## Coverage floors
 
 `coverage-gate.py` gates `kit/bhkit` only:
