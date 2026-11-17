@@ -107,7 +107,8 @@ sys.exit(2)
 def run_gate(tmp_path, mode):
     stub = tmp_path / "stub_suite.py"
     stub.write_text(STUB, encoding="utf-8")
-    env = dict(os.environ, CG_STUB_MODE=mode, PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, CG_STUB_MODE=mode, CG_ENFORCE="1",
+               PYTHONIOENCODING="utf-8")
     r = subprocess.run(
         [sys.executable, str(GATE), "--pytest-cmd", sys.executable, str(stub)],
         cwd=REPO, env=env, capture_output=True, text=True, timeout=90)

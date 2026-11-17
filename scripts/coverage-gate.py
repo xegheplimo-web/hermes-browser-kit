@@ -22,7 +22,9 @@ self-skip on non-Windows hosts, so on Linux the same command measures only
 lease.py ~17 %, action_guard.py 0 %, total ~3 % — any absolute floor would
 be either red for spurious reasons or so low it is meaningless. On
 non-Windows platforms this script still runs the suite and prints the
-table (report-only), and still fails if pytest itself fails.
+table (report-only), and still fails if pytest itself fails. Set
+CG_ENFORCE=1 to exercise the floor verdicts on any platform (the gate's own
+tests do this, so the PASS/FAIL logic is covered in ubuntu CI too).
 
 Exit codes: 0 = suite green and (on Windows) all floors met,
 1 = a floor failed, the test run failed, or coverage data is
@@ -70,7 +72,7 @@ GATE_FLOORS = [
     ("kit/bhkit/action_guard.py", 35.0),
     (None, 15.0),
 ]
-ENFORCE = os.name == "nt"
+ENFORCE = os.name == "nt" or os.environ.get("CG_ENFORCE") == "1"
 
 
 def _pytest_cmd():
