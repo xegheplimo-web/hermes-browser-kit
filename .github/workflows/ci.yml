@@ -29,6 +29,15 @@ jobs:
           kit/bhkit/*.py benchmark/*.py benchmark/drivers/*.py benchmark/tests/*.py
           tests/*.py tests/site/*.py
 
+      - name: shell test tables
+        shell: bash
+        run: |
+          set -euo pipefail
+          for t in scripts/tests/test_*.sh; do
+            echo "== $t"
+            bash "$t"
+          done
+
       - name: Offline unit tests (stdlib unittest, no Chrome)
         run: python -m unittest discover -s benchmark/tests -v
 
