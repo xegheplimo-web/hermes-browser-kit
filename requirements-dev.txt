@@ -1,0 +1,4 @@
+# Dev/test-only dependencies for CI (T-248). NOT runtime deps — the kit stays
+# stdlib-only; these are only installed by CI jobs and local dev runs.
+pytest==9.2.0
+pytest-cov==7.1.0

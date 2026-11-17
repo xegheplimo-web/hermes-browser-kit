@@ -42,3 +42,48 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck >/dev/null
           shellcheck --severity=error scripts/*.sh
+
+  integration-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dev deps (pytest + pytest-cov)
+        run: pip install -r requirements-dev.txt
+
+      # Windows-only installer/deploy tests self-skip here; the run exercises
+      # the cross-platform subset (benchmark oracles + lease liveness).
+      - name: pytest suite
+        run: pytest -q
+
+      # Floors are enforced only where the full suite runs (Windows); on
+      # Linux this still executes the suite under coverage and prints the
+      # per-module table — see scripts/coverage-gate.py header.
+      - name: Coverage gate (kit/bhkit)
+        run: python scripts/coverage-gate.py
+
+  integration-chrome:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Pinned to the same release the local Hermes venv ships (INTERFACES.md).
+      - name: browser-harness
+        run: pip install browser-harness==0.1.13
+
+      - name: Isolated headless Chrome + regression suite
+        shell: bash
+        env:
+          BH_CDP_PORT: "9333"   # never 9222 — that is the shared dev Chrome
+        run: |
+          export BH_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          echo "BH_PYTHON=$BH_PYTHON"
+          bash scripts/ci-chrome.sh
