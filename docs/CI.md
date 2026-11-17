@@ -52,6 +52,30 @@ bhkit-run.sh's exec line (no Chrome needed), and the full
 `tests/verify_observe.py` still spells non-ASCII code literals as `\u`
 escapes — belt, not the fix.
 
+## Held `.port` files: Windows handle lag
+
+`regression.sh` retries a step **once** when its output carries exactly this
+signature and nothing else:
+
+```
+PermissionError: [WinError 5] Access is denied: '...browser-harness\runtime\bu-*.port'
+```
+
+`browser_harness/_ipc.py::cleanup_endpoint` tolerates a *missing* endpoint
+file but not a *held* one: on Windows a daemon that is exiting keeps its
+`.port` handle briefly, so the next daemon's `unlink` raises `WinError 5`
+inside `ensure_daemon` — before the step's own checks run. The harness lives
+in the Hermes install's venv, outside this repo; it cannot be patched or
+vendored from here, so `run_step` streams the step to a capture file, retries
+only on that signature (3 s later, full second attempt), and marks the row
+`PASS/FAIL (retried after held .port)`. Whichever step first touches a dying
+daemon used to absorb the flake, which is why the failing step number moved
+between runs (T-253).
+
+The retry deliberately does **not** cover anything else: assertion failures,
+timeouts, and non-`PermissionError` crashes fail immediately with no retry —
+a real failure fails both attempts and stays FAIL.
+
 ## Coverage floors
 
 `coverage-gate.py` gates `kit/bhkit` only:
