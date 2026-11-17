@@ -52,6 +52,17 @@ bhkit-run.sh's exec line (no Chrome needed), and the full
 `tests/verify_observe.py` still spells non-ASCII code literals as `\u`
 escapes — belt, not the fix.
 
+## Shell test tables
+
+Self-contained bash test tables live in `scripts/tests/test_*.sh` (today:
+`test_held_port_sig.sh`, the unit table for `regression.sh`'s held-`.port`
+retry matcher). The `offline` job's `shell test tables` step runs every one
+of them under `shell: bash` and fails the job on the first non-zero exit —
+the glob is deliberately unguarded so a missing/empty `scripts/tests/`
+fails loudly instead of silently skipping. Drop a new
+`scripts/tests/test_*.sh` in the tree and CI picks it up automatically;
+no workflow edits needed. Locally: `bash scripts/tests/test_held_port_sig.sh`.
+
 ## Held `.port` files: Windows handle lag
 
 `regression.sh` retries a step **once** when its output carries exactly this
