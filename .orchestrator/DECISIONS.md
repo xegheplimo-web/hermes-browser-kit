@@ -334,3 +334,18 @@ Devin" → lam song song.
    action_guard chi la audit, KHONG phai sandbox vi browser_cdp raw di vong duoc.
 4. Gate thoi gian: p50 <= +25%, p95 chi bao cao.
 5. Them cong: import hygiene, atomicity cua flip, lease fail-mode (fail-closed), 24 task voi BH_GUARD=1.
+
+
+## D-023 (2026-11-17) - SUA D-022: 0.6.0rc1 dat cong khi rig tach rieng; nguyen nhan la tranh tab
+
+**Boi canh:** D-022 ket luan "khong deploy vi rig khong tai lap". Do lai voi Chrome rieng :9333 + profile sach:
+0.6.0rc1 = 24/24 (0 silent, p50 1,1228s, p95 2,084s); 0.5.0 doi chung = 24/24 (p50 1,162s, p95 2,2863s).
+Nhom dom_form: 4/4 tren :9333 vs 0/4 tren :9222.
+
+**Ket luan dung:**
+1. Nguyen nhan that cua 8/24 va 6/24 la **tranh tab tren :9222 chung** (K-002), khong phai hoi quy cua 0.6.0rc1.
+2. 0.6.0rc1 **dat** G1 (probe 5/5), G2 (24/24, 0 silent), G3 (nhanh hon 0.5.0 o ca p50 va p95).
+3. Quy tac van hanh moi: **benchmark va lane phai dung Chrome instance rieng** (port rieng + profile rieng);
+   khong bao gio do tren :9222 dang mo tab nguoi dung. Gate dung rig sai = ket luan sai.
+4. Flip prod 0.6.0rc1 lam o **cua so bao tri** (khong giua phien): build lai bang installer, probe, smoke 3 lenh,
+   rollback bang `-Mode Rollback -ReleaseId 0.5.0+legacy.*` neu smoke fail.
