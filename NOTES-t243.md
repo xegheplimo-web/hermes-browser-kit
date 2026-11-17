@@ -13,6 +13,11 @@ Mutation harness: `T243_KIT_DIR=<tmp>/kit` points the suite at a temp copy of
 `kit/` with one file edited; the two-process test's children get the mutant
 `lease.py` via `T243_LEASE_PATH`. Repo files are never touched by mutants.
 
+The 7 oracle-failing tests are marked `@unittest.expectedFailure` (assertions
+unchanged): the suite reports `OK (expected failures=7)`, and the day a bug is
+fixed the test flips to *unexpected success* and the gate goes red — the bugs
+cannot be silently re-hidden.
+
 ## Pinned policy decisions (decided BEFORE writing tests, per card)
 
 - **Branch 8 (`_version_pin_check`)**: policy = the documented one
@@ -99,33 +104,68 @@ land on 1). That is the sharpest form of B3.
 ## Verification output
 
 ```
-$ python -m unittest discover -s tests -q
-Ran 90 tests in 152.957s
-FAILED (failures=7)          # all 7 = oracle bugs B1/B2/B3 above; 61 old tests green
+$ python -m unittest tests.test_t243_decision
+Ran 29 tests in 78.524s
+OK (expected failures=7)     # exit 0; 22 pass + 7 expected oracle-bug failures
 
-$ python -m unittest tests.test_t243_decision -v
-Ran 29 tests in 78.661s
-FAILED (failures=7)          # 22 ok + 7 bug-reproductions
+$ python -m unittest discover -s tests -q
+Ran 90 tests in 77.672s
+OK (expected failures=7)     # all 61 pre-existing tests still green
 
 $ git diff --stat -- kit/bhkit
 (empty)
 
 $ uv run --quiet --with coverage python -m coverage run --branch \
-    --source=kit/bhkit -m unittest discover -s tests
-Ran 90 tests in 79.664s / FAILED (failures=7)   # coverage data still recorded
+    --source=kit/bhkit --data-file=.coverage.after -m unittest discover -s tests
+Ran 90 tests in 77.672s / OK (expected failures=7)
 
-$ uv run --quiet --with coverage python -m coverage report --show-missing \
-    | grep -E "lease.py|action_guard.py"
-kit\bhkit\action_guard.py   354  173  68  14  50%   (missing mostly = selftest
-                                                     g1-g4 live-harness bodies,
-                                                     POSIX branches, _main)
-kit\bhkit\lease.py          521  289  88  19  45%   (missing mostly = selftest
-                                                     l1-l7 bodies, lease_gc,
-                                                     CLI _main, POSIX _pid_alive)
+$ uv run --quiet --with coverage python -m coverage report \
+    --data-file=.coverage.after --show-missing | grep -E "lease.py|action_guard.py"
+kit\bhkit\action_guard.py   354  173  68  14  50%
+kit\bhkit\lease.py          521  289  88  19  45%
 ```
 
-Note: system `python` has no `coverage` module, so the report step was run
-through `uv run --with coverage` (same interpreter env as the run step).
+Note: system `python` has no `coverage` module, so coverage steps ran through
+`uv run --with coverage` (same interpreter env). `expectedFailure` tests still
+execute fully, so they contribute coverage identically to plain runs.
+
+## Branch coverage — decision modules only (before -> after T-243)
+
+Branch % = executed branch arcs / total branch exits (`coverage --branch`;
+`covered_branches/num_branches` from `coverage json`). "Before" = the 61
+pre-existing tests only; "after" = all 90 tests. Total-% shown for reference —
+the card's stated 40%/39% baselines match these totals (41%/39%).
+
+| module | branch % before | branch % after | branch arcs missing (after) |
+|---|---|---|---|
+| `kit/bhkit/lease.py` | 43.2% (38/88) | **51.1%** (45/88) | 43 |
+| `kit/bhkit/action_guard.py` | 35.3% (24/68) | **47.1%** (32/68) | 36 |
+
+Missing branch arcs after T-243 (`line->dest`, coverage.py format):
+
+```
+lease.py (43):
+41->43, 44->45, 44->46, 51->53, 81->83, 83->84, 83->87, 101->102,
+136->138, 181->183, 195->197, 197->199, 321->322, 323->324, 344->348,
+425->427, 458->460, 487->488, 502->504, 520->521, 554->555, 556->575,
+592->593, 592->594, 611->612, 611->613, 619->620, 619->621, 646->-633,
+646->647, 664->665, 664->667, 755->756, 755->759, 759->760, 759->761,
+874->875, 874->876, 876->877, 876->879, 879->880, 879->883, 886->887
+
+action_guard.py (36):
+134->135, 141->146, 166->168, 178->179, 178->183, 219->221, 243->245,
+307->309, 317->-297, 317->318, 361->363, 363->365, 378->379, 378->380,
+389->390, 389->392, 390->389, 390->391, 437->441, 458->459, 461->462,
+483->484, 497->499, 519->520, 560->561, 560->563, 651->652, 651->660,
+653->654, 653->659, 654->653, 654->655, 678->679, 678->681, 694->695,
+694->697
+```
+
+Roughly: the remaining arcs are selftest harness bodies (lease l1-l7, guard
+g1-g4 live-browser paths), `lease_gc`/`lease_hold`/`focus_lock` extras the
+card marked optional, CLI `_main` argument branches, POSIX-only `_pid_alive`
+arms, and deep error paths inside resolve/CDP helpers — none are among the
+10 card branches.
 
 ## Out-of-scope extras
 

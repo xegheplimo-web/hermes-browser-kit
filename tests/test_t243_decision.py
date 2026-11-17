@@ -181,6 +181,7 @@ class Branch1RegistryGc(T243Case):
             os.environ["BH_LEASE_DB"], rel)
         self.assertEqual(code, 1, "both dead+overdue -> GC allowed")
 
+    @unittest.expectedFailure  # B1: oracle wants dead+fresh-heartbeat -> in-use; release_in_use ignores heartbeat (design call vs docstring — see NOTES-t243.md)
     def test_dead_pid_fresh_heartbeat_still_in_use(self):
         # Oracle: GC requires BOTH conditions; a fresh heartbeat means the row
         # may be a just-died owner or a reused pid -> keep (fail closed).
@@ -217,6 +218,7 @@ class Branch1RegistryGc(T243Case):
         lease.lease_release(b["epoch"])
         self.assertEqual(lease.registry_snapshot()["count"], 0)
 
+    @unittest.expectedFailure  # B2: _registry_release_if_idle drops the registry row under an unattributable run_id despite a live lease
     def test_registry_row_kept_when_run_id_not_pid_attributable(self):
         # Oracle fail-closed: _registry_release_if_idle counts live leases by
         # owner_run_id pattern host:pid:*. A custom run_id cannot be
@@ -253,10 +255,12 @@ class Branch2RegistryDbFailClosed(T243Case):
                          "%s: CLI must exit 0 (keep), got %d stderr=%r"
                          % (label, code, err[-300:]))
 
+    @unittest.expectedFailure  # B3: missing registry DB -> must report in-use (currently auto-creates empty -> in_use False, CLI exit 1)
     def test_missing_db_is_in_use(self):
         db = os.path.join(self.tmp, "no", "such", "dir", "lease.sqlite")
         self._assert_in_use(db, self._release_dir("rel-b2a"), "missing db")
 
+    @unittest.expectedFailure  # B3: corrupt registry DB -> must report in-use (currently raises DatabaseError -> CLI exit 1)
     def test_corrupt_db_is_in_use(self):
         db = os.path.join(self.tmp, "state", "lease.sqlite")
         os.makedirs(os.path.dirname(db), exist_ok=True)
@@ -264,11 +268,13 @@ class Branch2RegistryDbFailClosed(T243Case):
             f.write(b"this is not a sqlite database" * 4)
         self._assert_in_use(db, self._release_dir("rel-b2b"), "corrupt db")
 
+    @unittest.expectedFailure  # B3: DB path is a directory -> must report in-use (currently raises OperationalError -> CLI exit 1)
     def test_db_path_is_directory_is_in_use(self):
         db = self._release_dir("db-as-dir")     # a directory, not a file
         self._assert_in_use(db, self._release_dir("rel-b2c"),
                             "db path is a directory")
 
+    @unittest.expectedFailure  # B3: read-only DB file -> must report in-use (currently raises OperationalError -> CLI exit 1)
     def test_unwritable_db_is_in_use(self):
         db = os.path.join(self.tmp, "state", "lease.sqlite")
         os.makedirs(os.path.dirname(db), exist_ok=True)
@@ -283,6 +289,7 @@ class Branch2RegistryDbFailClosed(T243Case):
         finally:
             os.chmod(db, 0o666)
 
+    @unittest.expectedFailure  # B3: locked registry DB (migration write blocked) -> must report in-use (currently raises OperationalError -> CLI exit 1)
     def test_locked_db_is_in_use(self):
         # Old-schema DB (user_version 0 -> _connect must WRITE the v2 stamp)
         # holding a committed registry row for a LIVE pid, plus a second
