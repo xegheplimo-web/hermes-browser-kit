@@ -18,8 +18,12 @@ import urllib.parse
 from bhkit import observe, runtime
 from bhkit.core import BhkitError
 
+# NOTE: keep non-ASCII as \u escapes in code below — the browser-harness
+# runner exec()s this file from a stdin read decoded with the LOCALE codec,
+# so raw UTF-8 literals mojibake on cp1252 runners (T-249). Comments and
+# docstrings are inert either way.
 _TOKEN = "AAbb11CC22dd33EE44ff"
-_MASKED = "AAbb…44ff"
+_MASKED = "AAbb\u2026" + "44ff"
 _V1_DIR = []
 _RESULTS = []
 _V1_RETRIED = [False]
@@ -127,19 +131,19 @@ def v2_redact_unit():
     try:
         rt = observe.redact_text
         # (a) keyword-style values
-        assert rt("api_key=AAbb11CC22dd33EE44ff") == "api_key=AAbb…44ff"
-        assert rt('token: "AAbb11CC22dd33EE44ff"') == 'token: "AAbb…44ff"'
+        assert rt("api_key=AAbb11CC22dd33EE44ff") == "api_key=AAbb\u2026" + "44ff"
+        assert rt('token: "AAbb11CC22dd33EE44ff"') == 'token: "AAbb\u2026' + '44ff"'
         assert rt("password=abcdefgh") == "password=<redacted:8>"
-        assert rt("SECRET=AAbb11CC22dd33EE44ff") == "SECRET=AAbb…44ff"
+        assert rt("SECRET=AAbb11CC22dd33EE44ff") == "SECRET=AAbb\u2026" + "44ff"
         # (b) standalone 40+ token with upper+lower+digit
         tok = "Aa1" + "x" * 40
-        assert rt("key %s end" % tok) == "key Aa1x…xxxx end"
+        assert rt("key %s end" % tok) == "key Aa1x\u2026" + "xxxx end"
         # a 40+ all-lowercase run looks like a hash → NOT masked
         hexish = "a" * 44
         assert rt("hash " + hexish) == "hash " + hexish
         # (c) provider keys
         sk = "sk-" + "B9" * 12
-        assert rt("k %s z" % sk) == "k sk-B…B9B9 z"
+        assert rt("k %s z" % sk) == "k sk-B\u2026" + "B9B9 z"
         # clean string unchanged
         clean = "plain text 123, no secrets!"
         assert rt(clean) == clean
@@ -194,7 +198,8 @@ def v4_inspector():
             [sys.executable, script, tdir, "--json"],
             cwd=repo_root,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
         if p.returncode != 0:
@@ -206,7 +211,8 @@ def v4_inspector():
             [sys.executable, script, tdir],
             cwd=repo_root,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
         if p2.returncode != 0:
@@ -215,7 +221,8 @@ def v4_inspector():
             [sys.executable, script, tdir, "--metrics"],
             cwd=repo_root,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
         if p3.returncode != 0:
@@ -266,7 +273,8 @@ def v6_cross_process():
                 [sys.executable, "-c", code],
                 env=env,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=60,
             )
 
