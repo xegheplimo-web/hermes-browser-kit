@@ -48,4 +48,13 @@ export BH_AGENT_WORKSPACE="${BH_WORKSPACE:-$REPO/.bh-workspace}"
 export BH_KIT_ROOT="${BH_KIT_ROOT:-$REPO/kit}"
 mkdir -p "$BH_AGENT_WORKSPACE"
 
-exec "$VP" -m browser_harness.run < "$CODE"
+# -X utf8 pins UTF-8 mode in the child interpreter (verified: the resolved
+# $VP reports sys.flags.utf8_mode=1 under it, and -X overrides even an
+# explicit PYTHONUTF8=0). browser_harness.run exec()s this file after
+# sys.stdin.read() decodes it with the LOCALE codec, so a cp1252-class
+# runner mojibakes non-ASCII literals before exec ever sees them (T-249).
+# PYTHONUTF8 in the caller's env cannot be relied on — production shells
+# don't set it — so the flag goes on the command line itself, where the
+# bug actually is. Every python able to import browser_harness (>=3.9)
+# supports -X utf8 (added in 3.7), so no PYTHONUTF8 fallback is needed.
+exec "$VP" -X utf8 -m browser_harness.run < "$CODE"
