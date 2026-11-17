@@ -84,6 +84,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The full suite only runs where PowerShell and Chrome exist, which is
+      # here: the `offline` job's Linux run skips every installer/deploy test,
+      # so floors measured there would be meaningless.
+      - name: Dev deps (pytest + pytest-cov)
+        run: pip install -r requirements-dev.txt
+
+      - name: pytest suite (full, Windows)
+        run: pytest -q
+
+      # CG_ENFORCE=1 makes the gate return a real verdict on any platform
+      # (the script otherwise only enforces on Windows detection).
+      - name: Coverage gate (kit/bhkit, enforced)
+        env:
+          CG_ENFORCE: "1"
+        run: python scripts/coverage-gate.py
+
       # Pinned to the same release the local Hermes venv ships (INTERFACES.md).
       - name: browser-harness
         run: pip install browser-harness==0.1.13
