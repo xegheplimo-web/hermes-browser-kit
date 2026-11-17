@@ -100,10 +100,12 @@ PY
 # step's own checks ever run. run_step retries ONCE on exactly that signature
 # and nothing else; any real failure fails both attempts and stays FAIL.
 held_port_sig() {
-  # $1 = captured step log; 0 iff it carries the held-endpoint signature:
-  # PermissionError on a *.port path, or WinError 5 on a browser-harness path.
-  { grep -q 'PermissionError' "$1" && grep -qF '.port' "$1"; } \
-    || { grep -q 'WinError 5' "$1" && grep -q 'browser-harness' "$1"; }
+  # $1 = captured step log; 0 iff it carries the held-endpoint signature: a
+  # PermissionError / WinError 5|32 sharing violation on the SAME line as a
+  # path ending in .port. The exception must name the endpoint itself — a
+  # "WinError 5" on daemon.log or verify_pin.py is a real failure elsewhere,
+  # and independent greps over the whole file would retry it into a fake PASS.
+  grep -qE '(PermissionError|WinError (5|32)).*\.port([^[:alnum:]_.-]|$)' "$1"
 }
 
 # Prints "== STEP n: name ==", runs the step, records PASS/FAIL. Never aborts.
@@ -117,7 +119,10 @@ run_step() {
   # `| tee` would subshell it and lose SERVER_PID; a `> >(tee)` substitution
   # deadlocks — the site server inherits the write end so tee never sees EOF).
   # tail -f only reads: $tf is authoritative and complete at step exit.
-  tail -f -s 0.05 "$tf" & tp=$!
+  # -n +1 anchors the reader at the first byte: plain -f prints the last 10
+  # lines of any content already there, so a step that logs before tail execs
+  # (the site server writes early) could lose its head lines on the console.
+  tail -n +1 -f -s 0.05 "$tf" & tp=$!
   STEP_TAIL=$tp
   "$@" >"$tf" 2>&1 || rc=$?
   sleep 0.3   # let tail print the final chunk before we stop it
@@ -127,7 +132,7 @@ run_step() {
     echo "regression.sh: STEP rc=$rc died on a held .port file (Windows handle lag, not an assertion) — retrying once in 3 s"
     sleep 3
     : >"$tf"; rc=0
-    tail -f -s 0.05 "$tf" & tp=$!
+    tail -n +1 -f -s 0.05 "$tf" & tp=$!
     STEP_TAIL=$tp
     "$@" >"$tf" 2>&1 || rc=$?
     sleep 0.3
@@ -135,7 +140,14 @@ run_step() {
     STEP_TAIL=""
     retried=1
   fi
-  rm -f "$tf" 2>/dev/null || true
+  if [ "$rc" -eq 0 ]; then
+    rm -f "$tf" 2>/dev/null || true
+  else
+    # A FAIL's capture is the one artifact that explains it — the console
+    # view may have been partial. Kept under TMPDIR; a run stops caring after
+    # the first failure, so at most one file lingers per step that fails.
+    echo "regression.sh: step output kept at $tf"
+  fi
   local verdict=FAIL
   [ "$rc" -eq 0 ] && verdict=PASS
   [ -n "$retried" ] && verdict="$verdict (retried after held .port)"
