@@ -382,6 +382,14 @@ def _acquire_once(instance, target_id, run_id, ttl):
             "owner_run_id": run_id,
             "expires_at": expires,
         }
+    except sqlite3.OperationalError as exc:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+            return {"ok": False, "outcome": "LEASE_BUSY"}
+        raise
     except Exception:
         try:
             con.rollback()
@@ -442,6 +450,14 @@ def lease_renew(epoch, ttl=15.0):
         )
         con.commit()
         return {"ok": True, "expires_at": expires}
+    except sqlite3.OperationalError as exc:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+            return {"ok": False, "outcome": "LEASE_BUSY"}
+        raise
     except Exception:
         try:
             con.rollback()
@@ -478,6 +494,14 @@ def lease_release(epoch):
         _registry_release_if_idle(con, os.getpid())
         con.commit()
         return {"ok": True, "released": True}
+    except sqlite3.OperationalError as exc:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+            return {"ok": False, "outcome": "LEASE_BUSY"}
+        raise
     except Exception:
         try:
             con.rollback()
@@ -535,6 +559,8 @@ def _pid_alive(pid):
 
             h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
             if not h:
+                if ctypes.windll.kernel32.GetLastError() == 5:
+                    return True
                 return False
             try:
                 code = ctypes.c_ulong(0)
@@ -585,6 +611,14 @@ def lease_gc():
         for epoch in doomed:
             con.execute("DELETE FROM leases WHERE epoch=?", (epoch,))
         con.commit()
+    except sqlite3.OperationalError as exc:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+            return {"dropped": 0, "outcome": "LEASE_BUSY"}
+        raise
     except Exception:
         try:
             con.rollback()
