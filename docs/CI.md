@@ -14,7 +14,7 @@
 
 ```bash
 # same as the offline job (needs dev deps; `uv run` resolves them ad hoc)
-uv run pytest -q                       # 80 passed on Windows, ~25 + skips on Linux
+uv run pytest -q                       # 81 passed on Windows, ~25 + skips on Linux
 
 # coverage gate — plain python works: falls back to `uv run --with` when
 # pytest/pytest-cov aren't installed in the current interpreter
@@ -30,15 +30,27 @@ already passes that flag and keeps `.coverage`/JSON in a tempdir).
 
 ## Encoding: why CI can differ from local
 
-The `integration-chrome` job runs stock Python **3.12** on `windows-latest`:
-redirected std streams decode as **cp1252** and UTF-8 mode is off. Local
-Hermes pythons are newer (UTF-8 mode on), so a run can be green locally and
-red in CI purely on encoding. The observed path (T-249):
 `bhkit-run.sh` pipes the verify script into `browser_harness.run`, which
-`exec()`s `sys.stdin.read()` decoded with the *locale* codec — non-ASCII
-literals (e.g. the `…` redaction mask) mojibake before `exec` even runs.
-Two guards: `ci-chrome.sh` exports `PYTHONUTF8=1` for the whole chrome leg,
-and `tests/verify_observe.py` spells non-ASCII code literals as `\u` escapes.
+`exec()`s `sys.stdin.read()` decoded with the *locale* codec. On stock
+Windows CPython that codec is cp1252-class and UTF-8 mode is off, so
+non-ASCII literals (e.g. the `…` redaction mask) mojibake before `exec`
+even runs — T-249's red `v1`/`v2` on the `integration-chrome` job's Python
+3.12. Local shells that export `PYTHONUTF8=1` never see it, which is why a
+run can be green locally and red in CI on encoding alone.
+
+The fix lives in the product, not in CI (T-250): `bhkit-run.sh` execs the
+harness python with **`-X utf8`**, pinning UTF-8 stdin/stdout/filesystem
+decode in the child regardless of the caller's env (the flag overrides
+even an explicit `PYTHONUTF8=0`). `ci-chrome.sh` no longer exports
+`PYTHONUTF8` — CI was only where the bug surfaced, and a CI-side env var
+would leave production unprotected.
+
+Guards: `tests/test_utf8_stdin.py` proves it twice — the real
+`browser_harness.run` stdin-decode+exec path under the exact flags on
+bhkit-run.sh's exec line (no Chrome needed), and the full
+`bash scripts/bhkit-run.sh` pipe end-to-end when a CDP endpoint answers.
+`tests/verify_observe.py` still spells non-ASCII code literals as `\u`
+escapes — belt, not the fix.
 
 ## Coverage floors
 

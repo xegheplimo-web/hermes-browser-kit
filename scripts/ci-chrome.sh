@@ -17,12 +17,11 @@
 # 3 Chrome never answered /json/version; 4 port already serving CDP.
 set -uo pipefail
 
-# Stock Python 3.12 on Windows decodes redirected std streams as cp1252, and
-# browser_harness.run exec()s the piped test file via sys.stdin.read() — so
-# any non-ASCII literal in the script mojibakes before exec (T-249). UTF-8
-# mode makes every python child use UTF-8 streams and locale-independent
-# defaults (already the default on 3.14+/Linux).
-export PYTHONUTF8=1
+# stdin decode for harness children is pinned UTF-8 by `-X utf8` inside
+# bhkit-run.sh itself (T-250) — that is the product fix. No PYTHONUTF8
+# export here: this script is CI glue, and a CI-only env var is what let
+# T-249 pass locally while production stayed broken. See docs/CI.md
+# "Encoding: why CI can differ from local".
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && { pwd -W 2>/dev/null || pwd; })"
 cd "$REPO" || { echo "ci-chrome: cannot cd to $REPO" >&2; exit 1; }
