@@ -56,6 +56,7 @@ fi
 
 SERVER_PID=""
 NETSTAT=""
+STEP_TAIL=""
 ROWS=()
 
 # --- port helpers --------------------------------------------------------------
@@ -92,19 +93,73 @@ PY
 }
 
 # --- step runner ---------------------------------------------------------------
+# A held *.port endpoint file is an environment flake, not an assertion: a
+# browser-harness daemon that just exited keeps its .port handle briefly on
+# Windows, so the next daemon's cleanup_endpoint() dies with
+# "PermissionError: [WinError 5] Access is denied: '...bu-*.port'" — before the
+# step's own checks ever run. run_step retries ONCE on exactly that signature
+# and nothing else; any real failure fails both attempts and stays FAIL.
+held_port_sig() {
+  # $1 = captured step log; 0 iff it carries the held-endpoint signature: a
+  # PermissionError / WinError 5|32 sharing violation on the SAME line as a
+  # path ending in .port. The exception must name the endpoint itself — a
+  # "WinError 5" on daemon.log or verify_pin.py is a real failure elsewhere,
+  # and independent greps over the whole file would retry it into a fake PASS.
+  grep -qE '(PermissionError|WinError (5|32)).*\.port([^[:alnum:]_.-]|$)' "$1"
+}
+
 # Prints "== STEP n: name ==", runs the step, records PASS/FAIL. Never aborts.
 run_step() {
   local name="$1"; shift
-  local rc=0
+  local n=$((${#ROWS[@]} + 1)) rc=0 retried="" tf tp
+  tf="$(mktemp "${TMPDIR:-/tmp}/bhkit-step-XXXXXX.log")"
   echo
-  echo "== STEP $((${#ROWS[@]} + 1)): $name =="
-  "$@" || rc=$?
-  ROWS+=("STEP $((${#ROWS[@]} + 1)): $([ "$rc" -eq 0 ] && echo PASS || echo FAIL) — $name (exit $rc)")
+  echo "== STEP $n: $name =="
+  # Live view + capture without a pipe: the step writes $tf in THIS shell (a
+  # `| tee` would subshell it and lose SERVER_PID; a `> >(tee)` substitution
+  # deadlocks — the site server inherits the write end so tee never sees EOF).
+  # tail -f only reads: $tf is authoritative and complete at step exit.
+  # -n +1 anchors the reader at the first byte: plain -f prints the last 10
+  # lines of any content already there, so a step that logs before tail execs
+  # (the site server writes early) could lose its head lines on the console.
+  tail -n +1 -f -s 0.05 "$tf" & tp=$!
+  STEP_TAIL=$tp
+  "$@" >"$tf" 2>&1 || rc=$?
+  sleep 0.3   # let tail print the final chunk before we stop it
+  kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null || true
+  STEP_TAIL=""
+  if [ "$rc" -ne 0 ] && held_port_sig "$tf"; then
+    echo "regression.sh: STEP rc=$rc died on a held .port file (Windows handle lag, not an assertion) — retrying once in 3 s"
+    sleep 3
+    : >"$tf"; rc=0
+    tail -n +1 -f -s 0.05 "$tf" & tp=$!
+    STEP_TAIL=$tp
+    "$@" >"$tf" 2>&1 || rc=$?
+    sleep 0.3
+    kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null || true
+    STEP_TAIL=""
+    retried=1
+  fi
+  if [ "$rc" -eq 0 ]; then
+    rm -f "$tf" 2>/dev/null || true
+  else
+    # A FAIL's capture is the one artifact that explains it — the console
+    # view may have been partial. Kept under TMPDIR; a run stops caring after
+    # the first failure, so at most one file lingers per step that fails.
+    echo "regression.sh: step output kept at $tf"
+  fi
+  local verdict=FAIL
+  [ "$rc" -eq 0 ] && verdict=PASS
+  [ -n "$retried" ] && verdict="$verdict (retried after held .port)"
+  ROWS+=("STEP $n: $verdict — $name (exit $rc)")
   return 0
 }
 
 # Safety net: a failure inside steps 6/7 must still stop our own server.
 cleanup() {
+  if [ -n "$STEP_TAIL" ]; then
+    kill "$STEP_TAIL" 2>/dev/null || true
+  fi
   if [ -n "${SERVER_PID:-}" ] && kill -0 "${SERVER_PID}" 2>/dev/null; then
     echo "regression.sh: cleanup — stopping server pid=${SERVER_PID}"
     kill "${SERVER_PID}" 2>/dev/null
