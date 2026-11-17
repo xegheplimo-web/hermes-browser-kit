@@ -162,6 +162,21 @@ Notes:
   produces the same result — step 6 kills the exact PID it started and verifies
   both ports are free again, so nothing leaks between runs.
 
+## Decision-coverage tests (T-243)
+
+`tests/test_t243_decision.py` exercises the gate branches of `kit/bhkit/lease.py`
+and `kit/bhkit/action_guard.py` against the oracle in the T-243 v2 card —
+observable effects only (registry/lease rows, dispatched-fn call counts,
+caller-level CLI exit codes), all state in `tempfile.mkdtemp()`, `kit/bhkit/*`
+never modified. Several tests are EXPECTED to fail on current code: each
+failure is a reproduced oracle violation recorded in `NOTES-t243.md` (bugs
+B1–B3), not a test bug — do not "fix" them to green without fixing the code.
+
+Mutation proof: copy `kit/` to a temp dir, edit one file, and run
+`T243_KIT_DIR=<tmp>/kit python -m unittest tests.test_t243_decision.<Class>.<test>`
+— the suite then imports the mutated package (`T243_LEASE_PATH` does the same
+for the standalone `lease.py` used by the two-process children).
+
 ## Installer tests (Windows-only)
 
 `tests/test_deploy.py` (installer cases) and `tests/test_installer_immutability.py`
