@@ -19,6 +19,35 @@ That is: (1) install `bhkit` to `%LOCALAPPDATA%\hermes\lib\bhkit`,
 `127.0.0.1:9222`, (4) inspect `$BH_AGENT_WORKSPACE/bhkit-actions.jsonl`
 for the trace. Five commands at most, no admin, no new pip packages.
 
+## Install & rollback
+
+`scripts/install-bhkit.ps1` deploys `bhkit` as pinned, hash-verified
+releases under `%LOCALAPPDATA%\hermes\lib\bhkit-releases\` with a shim +
+`current.json` pointer. Modes: `Build` (default), `MigrateLegacy`,
+`Rollback`, `RehearseRollback`.
+
+```powershell
+powershell -NoProfile -File scripts/install-bhkit.ps1 -Mode Rollback `
+  -ReleaseId "0.6.0rc1+<h8>" -TargetDir "$env:LOCALAPPDATA\hermes\lib\bhkit"
+```
+
+**What rollback guarantees:** a code flip to a *pinned, hash-verified*
+release — the on-disk tree hash must match the pin, and the release is
+probed after the flip. It does **not** guarantee API-surface compatibility:
+
+- A target missing required modules is reported
+  `probe[active]: DEGRADED — missing: <names>` and the rollback is refused
+  before the flip; `-AllowModuleLoss` accepts the degraded release for
+  emergencies (verdict still printed, exit 0).
+- A target whose `lease.py` declares an older `SCHEMA_VERSION` than the
+  live lease DB's `PRAGMA user_version` is refused; `-AllowSchemaDowngrade`
+  overrides with a warning naming both versions.
+- `-Mode RehearseRollback -ReleaseId <id>` runs the full rollback on a
+  temp copy of `TargetDir`/`ReleasesDir`/pins (plus a copy of the lease
+  DB), verifies imports + offline selftest, prints the verdict, then
+  deletes the copy — the live install is hash-checked byte-identical
+  before and after.
+
 ## Docs
 
 - Usage, install, bootstrap, run, API, trace, troubleshooting: `docs/KIT.md`

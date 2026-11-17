@@ -1,5 +1,5 @@
 param(
-  [ValidateSet('Build', 'MigrateLegacy', 'Rollback')]
+  [ValidateSet('Build', 'MigrateLegacy', 'Rollback', 'RehearseRollback')]
   [string]$Mode = 'Build',
   [string]$SourceDir = "",
   [string]$TargetDir = "$env:LOCALAPPDATA\hermes\lib\bhkit",
@@ -15,7 +15,9 @@ param(
   [string]$ExpectedHash = "",
   [string]$LegacyId = "",
   [string]$ReleaseId = "",
-  [switch]$Force
+  [switch]$Force,
+  [switch]$AllowModuleLoss,
+  [switch]$AllowSchemaDowngrade
 )
 $ErrorActionPreference = 'Stop'
 
@@ -34,7 +36,15 @@ $ErrorActionPreference = 'Stop'
 #   Build          seal + pin a release, flip current.json, probe, GC
 #   MigrateLegacy  archive the flat install (COPY only -- never builds)
 #   Rollback       re-point current.json at a pinned, re-hashed release
+#   RehearseRollback  dry-run Rollback on a temp copy; live root hash-checked
 # -FlipTo <id> is the backward-compatible alias for -Mode Rollback -ReleaseId.
+#
+# What Rollback guarantees (T-256): a code flip to a PINNED, hash-verified
+# release -- nothing more. It does NOT guarantee API-surface compatibility:
+# a target missing required modules is reported DEGRADED (and refused unless
+# -AllowModuleLoss), and a target whose lease.py declares an older
+# SCHEMA_VERSION than the live lease DB is refused unless
+# -AllowSchemaDowngrade.
 #
 # INVARIANTS (D-052, T-245b):
 #   * a sealed release dir is IMMUTABLE -- never rewritten; the GC path
@@ -51,6 +61,16 @@ $ErrorActionPreference = 'Stop'
 # is NO silent fallback to any release dir.
 
 $RepoRoot = Split-Path $PSScriptRoot
+
+# T-256 module-surface floor: the bhkit LIBRARY modules every release is
+# expected to provide. lease.py and probe.py are deliberately NOT in the
+# floor -- they are deploy-infra sealed into Build releases (a release
+# manifest covers them there), while legacy flat archives legitimately lack
+# them and the installer-owned probes + fail-closed GC already cover those
+# roles. The floor is the runtime contract a consumer actually imports.
+$script:RequiredModules = @(
+  'action_guard', 'core', 'intercept', 'observe', 'ops', 'runtime',
+  'selftest', 'session')
 
 function Read-BhkitVersion([string]$pkgDir) {
   $init = Join-Path $pkgDir '__init__.py'
@@ -456,6 +476,269 @@ function Invoke-ReleaseProbe([string]$releaseDir, [string]$currentPath, [string]
   return Invoke-Probe $releaseDir $currentPath $label
 }
 
+# T-256 payloads -- same rule as $script:LegacyProbePy: NO double-quote
+# characters anywhere (PS 5.1 does not escape them for native args).
+
+$script:ModuleProbePy = @'
+import importlib.util, importlib, os, sys
+sys.dont_write_bytecode = True
+rel = os.path.abspath(sys.argv[1])
+sys.path.insert(0, rel)
+mods = [m for m in sys.argv[2].split(',') if m]
+# 'execute' = also import each module. Used for releases that carry a
+# manifest (built by this installer): resolution alone would pass a module
+# that raises on import, e.g. a broken intra-package dependency.
+execute = len(sys.argv) > 3 and sys.argv[3] == 'execute'
+missing = []
+for m in mods:
+    try:
+        spec = importlib.util.find_spec('bhkit.' + m)
+    except Exception:
+        spec = None
+    if spec is None:
+        missing.append(m)
+        continue
+    if execute:
+        try:
+            importlib.import_module('bhkit.' + m)
+        except Exception:
+            missing.append(m)
+if missing:
+    print('MISSING ' + ','.join(missing))
+    sys.exit(1)
+print('RESOLVED ' + str(len(mods)))
+'@
+
+$script:LeaseSchemaPy = @'
+import ast, sys
+p = sys.argv[1]
+tree = ast.parse(open(p, 'rb').read(), filename=p)
+val = None
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        for t in node.targets:
+            if isinstance(t, ast.Name) and t.id == 'SCHEMA_VERSION':
+                try:
+                    val = ast.literal_eval(node.value)
+                except Exception:
+                    val = None
+if val is None:
+    sys.exit(3)
+print(int(val))
+'@
+
+$script:LeaseDbVersionPy = @'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute('PRAGMA query_only=ON')
+try:
+    print(int(con.execute('PRAGMA user_version').fetchone()[0]))
+finally:
+    con.close()
+'@
+
+$script:OfflineSelftestPy = @'
+import importlib, os, sys
+sys.dont_write_bytecode = True
+rel = os.path.abspath(sys.argv[1])
+sys.path.insert(0, rel)
+try:
+    m = importlib.import_module('bhkit.lease')
+except Exception:
+    print('NOLEASE')
+    sys.exit(0)
+hook = getattr(m, 'selftest_cases', None)
+if not callable(hook):
+    print('NOCASES')
+    sys.exit(0)
+cases = hook() or {}
+fails = []
+ran = 0
+for name in sorted(cases):
+    try:
+        cases[name]()
+        ran += 1
+    except Exception as e:
+        fails.append(name + ':' + type(e).__name__)
+if fails:
+    print('SELFTEST FAIL ' + ','.join(fails[:6]))
+    sys.exit(1)
+print('SELFTEST PASS ' + str(ran) + ' cases')
+'@
+
+function Get-RequiredModules([string]$releaseDir) {
+  # T-256 required module surface: every top-level bhkit/*.py module the
+  # release's manifest.json declares, UNION the $RequiredModules floor --
+  # a release missing a floor module is degraded even when its own manifest
+  # does not list it (e.g. a build sealed before the module existed).
+  # Releases without manifest.json (legacy archives) get the floor alone.
+  $mods = @{}
+  foreach ($m in $script:RequiredModules) { $mods[$m] = $true }
+  $mpath = Join-Path $releaseDir 'manifest.json'
+  if (Test-Path -LiteralPath $mpath -PathType Leaf) {
+    try {
+      $man = Get-Content -LiteralPath $mpath -Raw -Encoding UTF8 | ConvertFrom-Json
+      foreach ($f in @($man.files)) {
+        $p = ([string]$f.path) -replace '\\', '/'
+        if ($p -match '^bhkit/([^/]+)\.py$' -and $Matches[1] -ne '__init__') {
+          $mods[$Matches[1]] = $true
+        }
+      }
+    } catch {
+      Write-Warning "module surface: manifest.json unreadable at '$mpath' ($($_.Exception.Message)) -- floor only"
+    }
+  }
+  return @($mods.Keys | Sort-Object)
+}
+
+function Get-ModuleProbeResult([string]$releaseDir, [string[]]$mods) {
+  # T-256 module-surface probe: a child python -c resolves each required
+  # 'bhkit.<mod>' via importlib.util.find_spec against the RELEASE dir
+  # (sys.path insert; bytecode writes off -- a sealed release must stay
+  # byte-identical). Resolution = the module surface exists; it deliberately
+  # does NOT execute module code (a legacy module may legitimately fail to
+  # import standalone, e.g. action_guard needs lease.py which legacy lacks).
+  # Returns @{ ok; missing }.
+  $res = [pscustomobject]@{ ok = $false; missing = @() }
+  if ($null -eq $mods -or $mods.Count -eq 0) { $res.ok = $true; return $res }
+  $prevEA = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $global:LASTEXITCODE = 0
+  try {
+    $execArg = if (Test-Path -LiteralPath (Join-Path $releaseDir 'manifest.json') -PathType Leaf) { 'execute' } else { 'resolve' }
+    $out = & $script:PyExe -B -c $script:ModuleProbePy $releaseDir ($mods -join ',') $execArg 2>&1
+    $code = $LASTEXITCODE
+  } catch {
+    $out = $null
+    $code = -1
+  } finally {
+    $ErrorActionPreference = $prevEA
+  }
+  if ($code -eq 0) { $res.ok = $true; return $res }
+  foreach ($line in @($out)) {
+    $s = "$line"
+    if ($s.StartsWith('MISSING ')) {
+      $res.missing = @($s.Substring(8).Split(',') | Where-Object { $_ })
+    }
+  }
+  if ($res.missing.Count -eq 0) { $res.missing = @($mods) }  # probe crashed -> fail closed
+  return $res
+}
+
+function Invoke-ModuleProbe([string]$releaseDir, [string]$label) {
+  # Prints the module-surface verdict line and returns the result object.
+  $mods = Get-RequiredModules $releaseDir
+  $res = Get-ModuleProbeResult $releaseDir $mods
+  $em = [string][char]0x2014
+  if ($res.ok) {
+    Write-Host "probe[$label]: PASS ($($mods.Count) modules)"
+  } else {
+    Write-Host "probe[$label]: DEGRADED $em missing: $($res.missing -join ', ')"
+  }
+  return $res
+}
+
+function Get-TargetSchemaVersion([string]$releaseDir) {
+  # T-256 schema guard input: SCHEMA_VERSION of <release>/bhkit/lease.py,
+  # read via AST -- target code is NEVER executed for this check. $null when
+  # the release ships no lease.py (the guard does not apply -- the
+  # module-surface guard is what fires then) or the constant is not a
+  # statically readable int.
+  $lease = Join-Path $releaseDir 'bhkit\lease.py'
+  if (-not (Test-Path -LiteralPath $lease -PathType Leaf)) { return $null }
+  $prevEA = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $global:LASTEXITCODE = 0
+  try {
+    $out = & $script:PyExe -B -c $script:LeaseSchemaPy $lease 2>$null
+    $code = $LASTEXITCODE
+  } catch {
+    $out = $null
+    $code = -1
+  } finally {
+    $ErrorActionPreference = $prevEA
+  }
+  if ($code -eq 0 -and $out) { return [int]$out }
+  Write-Warning "schema guard: could not read SCHEMA_VERSION from '$lease' -- skipping comparison"
+  return $null
+}
+
+function Get-LiveSchemaVersion {
+  # T-256 schema guard input: PRAGMA user_version of the live lease DB,
+  # read-only (query_only pragma -- the DB is never written). Path resolves
+  # exactly like the kit: BH_LEASE_DB > HERMES_HOME > <lib>\..\state.
+  # $null when no DB file exists (user_version is effectively 0).
+  $db = Get-LeaseDbPath
+  if (-not (Test-Path -LiteralPath $db -PathType Leaf)) { return $null }
+  $prevEA = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $global:LASTEXITCODE = 0
+  try {
+    $out = & $script:PyExe -B -c $script:LeaseDbVersionPy $db 2>$null
+    $code = $LASTEXITCODE
+  } catch {
+    $out = $null
+    $code = -1
+  } finally {
+    $ErrorActionPreference = $prevEA
+  }
+  if ($code -eq 0 -and $out) { return [int]$out }
+  Write-Warning "schema guard: could not read user_version from '$db' -- skipping comparison"
+  return $null
+}
+
+function Get-InstallRootHash([string[]]$roots) {
+  # T-256 rehearsal proof: ONE sha256 over EVERY file under the given live
+  # roots (TargetDir / ReleasesDir / pins file). Unlike Get-TreeHash there
+  # are NO exclusions -- byte-identical means .pyc, manifest.json and
+  # current.json count too. Missing roots are skipped; each entry is keyed
+  # '<root-index>/<leaf>/<relpath>' so same-named leaves cannot collide.
+  $lines = @()
+  $idx = 0
+  foreach ($root in $roots) {
+    if (-not (Test-Path -LiteralPath $root)) { continue }
+    $idx++
+    $item = Get-Item -LiteralPath $root -Force
+    $leaf = Split-Path $root -Leaf
+    if ($item.PSIsContainer) {
+      $rroot = $root.TrimEnd('\', '/')
+      foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)) {
+        $rel = $f.FullName.Substring($rroot.Length).TrimStart('\', '/') -replace '\\', '/'
+        $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $lines += "$idx/$leaf/$rel $h"
+      }
+    } else {
+      $h = (Get-FileHash -LiteralPath $root -Algorithm SHA256).Hash.ToLowerInvariant()
+      $lines += "$idx/$leaf $h"
+    }
+  }
+  [Array]::Sort($lines, [System.StringComparer]::Ordinal)
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
+  -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+}
+
+function Invoke-OfflineSelftest([string]$releaseDir) {
+  # T-256 rehearsal verification: run the release's OFFLINE selftest cases.
+  # Only bhkit.lease.selftest_cases() is browser-free by contract (l1..l6 on
+  # a temp BH_LEASE_DB); releases without lease.py report NOLEASE/NOCASES
+  # and are not failures -- the module probe already covered the surface.
+  $prevEA = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $global:LASTEXITCODE = 0
+  try {
+    $out = & $script:PyExe -B -c $script:OfflineSelftestPy $releaseDir 2>&1
+    $code = $LASTEXITCODE
+  } catch {
+    $out = $null
+    $code = -1
+  } finally {
+    $ErrorActionPreference = $prevEA
+  }
+  foreach ($line in @($out)) { Write-Host "selftest[rehearsal]: $line" }
+  return ($code -eq 0)
+}
+
 function Restore-PreviousState([bool]$initWasShim, $prevInit, $prevCur, [bool]$hadCur) {
   # Post-flip probe failed: put current.json and __init__.py back the way
   # they were BEFORE this run (atomic where possible; best effort otherwise).
@@ -661,7 +944,9 @@ if ($FlipTo) {
   if ($ReleaseId -and $ReleaseId -ne $FlipTo) {
     throw "-FlipTo '$FlipTo' conflicts with -ReleaseId '$ReleaseId'."
   }
-  $Mode = 'Rollback'
+  # -FlipTo supplies the release id for a rollback-family mode; it must
+  # never silently turn a dry RehearseRollback into a REAL rollback.
+  if ($Mode -ne 'RehearseRollback') { $Mode = 'Rollback' }
   $ReleaseId = $FlipTo
 }
 
@@ -918,6 +1203,14 @@ if ($Mode -eq 'Build') {
       Write-Output "wrote shim __init__.py"
     }
     Invoke-FaultPoint 'build.before-flip'
+    # T-256: probe the SEALED release before touching the pointer. A release
+    # built by this installer must satisfy its own manifest at import time,
+    # not just at resolution time -- nothing is activated until it does.
+    $preRes = Invoke-ModuleProbe $ReleaseDir 'build'
+    if (@($preRes.missing).Count -gt 0) {
+      Remove-Staging $staged
+      throw "BUILD PROBE FAILED -- sealed release '$newId' is missing required module(s): $($preRes.missing -join ', ') -- nothing activated."
+    }
     if (-not (Invoke-AtomicFlip $staged $CurrentFile)) {
       # The pointer was NOT flipped -- staged file left for diagnosis; state unchanged.
       if (-not $initWasShim -and $null -ne $prevInitContent) {
@@ -927,7 +1220,13 @@ if ($Mode -eq 'Build') {
     }
     Write-Output "flipped current.json -> $newId"
     Invoke-FaultPoint 'build.after-flip'
-    if (-not (Invoke-ReleaseProbe $ReleaseDir $CurrentFile $Version $srcHash $probeOrigin 'active')) {
+    $activeOk = Invoke-ReleaseProbe $ReleaseDir $CurrentFile $Version $srcHash $probeOrigin 'active'
+    # T-256: the module surface is part of "safe to activate" -- a release
+    # whose required modules do not resolve is rolled back like any probe
+    # failure (Build has no -AllowModuleLoss: a fresh seal missing modules
+    # is a build bug, never an acceptable downgrade).
+    $modRes = Invoke-ModuleProbe $ReleaseDir 'active'
+    if (-not $activeOk -or $modRes.missing.Count -gt 0) {
       Restore-PreviousState $initWasShim $prevInitContent $prevCurrentContent $hadCurrent
       throw "POST-FLIP PROBE FAILED -- rolled current.json back to the previous release."
     }
@@ -1139,6 +1438,39 @@ elseif ($Mode -eq 'Rollback') {
       throw "target '$TargetDir' is a flat install, not a shim deploy -- nothing to roll back (use -Mode MigrateLegacy)."
     }
   }
+
+  # T-256 module-surface guard: a rollback that drops required modules is a
+  # DEGRADED downgrade -- refuse BEFORE any pointer write (current.json
+  # stays untouched) unless -AllowModuleLoss explicitly accepts it.
+  $reqMods = Get-RequiredModules $ReleaseDir
+  $preMods = Get-ModuleProbeResult $ReleaseDir $reqMods
+  if ($preMods.missing.Count -gt 0) {
+    $missingList = $preMods.missing -join ', '
+    if ($AllowModuleLoss) {
+      Write-Warning "module loss accepted for '$ReleaseId': missing required module(s): $missingList (-AllowModuleLoss)"
+    } else {
+      throw "module-surface check FAILED for '$ReleaseId': missing required module(s): $missingList -- refusing to roll back (pass -AllowModuleLoss to accept a degraded release)."
+    }
+  }
+
+  # T-256 schema guard: a target whose lease.py declares an OLDER
+  # SCHEMA_VERSION than the live lease DB's user_version would run against a
+  # schema it does not understand -- refuse unless -AllowSchemaDowngrade.
+  # A target with no lease.py skips this: the module-surface guard above is
+  # what covers that case.
+  $targetSchema = Get-TargetSchemaVersion $ReleaseDir
+  if ($null -ne $targetSchema) {
+    $liveSchema = Get-LiveSchemaVersion
+    if ($null -ne $liveSchema -and $targetSchema -lt $liveSchema) {
+      $schemaMsg = "schema guard: '$ReleaseId' ships lease SCHEMA_VERSION $targetSchema but the live lease DB is at user_version $liveSchema (newer) -- refusing rollback"
+      if ($AllowSchemaDowngrade) {
+        Write-Warning "$schemaMsg -- proceeding anyway (-AllowSchemaDowngrade)"
+      } else {
+        throw "$schemaMsg (pass -AllowSchemaDowngrade to accept a schema downgrade)."
+      }
+    }
+  }
+
   $hadCurrent = Test-Path -LiteralPath $CurrentFile -PathType Leaf
   $prevCurrentContent = $null
   if ($hadCurrent) {
@@ -1164,12 +1496,136 @@ elseif ($Mode -eq 'Rollback') {
     }
     throw "atomic flip FAILED (reader held current.json open) -- rollback aborted, previous pointer intact."
   }
-  if (-not (Invoke-ReleaseProbe $ReleaseDir $CurrentFile $ver $disk $origin 'active')) {
+  $activeOk = Invoke-ReleaseProbe $ReleaseDir $CurrentFile $ver $disk $origin 'active'
+  # T-256: report the module surface honestly. DEGRADED is only acceptable
+  # when -AllowModuleLoss was given (the pre-flip guard already refused
+  # otherwise); anything else restores the previous pointer like a probe fail.
+  $modRes = Invoke-ModuleProbe $ReleaseDir 'active'
+  $modMissing = @($modRes.missing)
+  $degradedOk = ($modMissing.Count -gt 0 -and $AllowModuleLoss)
+  if (-not $activeOk -or ($modMissing.Count -gt 0 -and -not $degradedOk)) {
     Restore-PreviousState $initWasShim $prevInitContent $prevCurrentContent $hadCurrent
     throw "ROLLBACK PROBE FAILED -- previous pointer restored."
   }
   Remove-Staging $staged
-  Write-Output "rolled back to $ReleaseId OK"
+  if ($modMissing.Count -gt 0) {
+    Write-Output "rolled back to $ReleaseId OK -- DEGRADED (missing modules: $($modMissing -join ', '))"
+  } else {
+    Write-Output "rolled back to $ReleaseId OK"
+  }
+}
+# ==============================================================================
+elseif ($Mode -eq 'RehearseRollback') {
+  if (-not $ReleaseId) {
+    throw "-Mode RehearseRollback requires -ReleaseId <id> (or -FlipTo <id>)."
+  }
+  # T-256 dry rehearsal: run the REAL Rollback mode against a temp copy of
+  # the install, then prove the live root is byte-identical. The child
+  # process gets its own TargetDir/ReleasesDir/pins under $env:TEMP plus a
+  # COPY of the lease DB (via BH_LEASE_DB) so even the schema guard and any
+  # probe registry round-trips cannot touch live state. This mode writes
+  # NOTHING to the live install: no current.json, no pins file, no release
+  # dir -- verified by hashing every live file before and after.
+  $liveRoots = @()
+  foreach ($p in @($TargetDir, $ReleasesDir, $PinsFile)) {
+    if (Test-Path -LiteralPath $p) { $liveRoots += $p }
+  }
+  $hashBefore = Get-InstallRootHash $liveRoots
+  Write-Output "rehearsal live-root hash (before): $hashBefore"
+
+  $tmpBase = $env:TEMP
+  if (-not $tmpBase) { $tmpBase = $env:TMP }
+  if (-not $tmpBase) { $tmpBase = [System.IO.Path]::GetTempPath() }
+  $tmpRoot = Join-Path $tmpBase ("bhkit-rehearse-{0}-{1}" -f (Get-Date -Format 'yyyyMMdd-HHmmssfff'), $PID)
+  $code = 1
+  $prevLeaseDb = $env:BH_LEASE_DB
+  try {
+    $rehLib = Join-Path $tmpRoot 'lib'
+    $rehTarget = Join-Path $rehLib (Split-Path $TargetDir -Leaf)
+    $rehReleases = Join-Path $rehLib (Split-Path $ReleasesDir -Leaf)
+    $null = New-Item -ItemType Directory -Path $rehLib -Force
+    Copy-Item -LiteralPath $TargetDir -Destination $rehTarget -Recurse -Force
+    if (Test-Path -LiteralPath $ReleasesDir -PathType Container) {
+      Copy-Item -LiteralPath $ReleasesDir -Destination $rehReleases -Recurse -Force
+    }
+    if (Test-Path -LiteralPath $PinsFile -PathType Leaf) {
+      Copy-Item -LiteralPath $PinsFile -Destination (Join-Path $rehLib 'bhkit-pins.json') -Force
+    }
+    # Lease DB copy: the child's schema guard and any build-origin probe
+    # registry writes must see the same user_version WITHOUT touching the
+    # live DB file. The redirect is unconditional: when no live DB exists yet,
+    # the probe inside the child would otherwise create one in the real state
+    # dir, which the install-root hash does not cover (review finding, PR #7).
+    $liveDb = Get-LeaseDbPath
+    $liveDbExisted = Test-Path -LiteralPath $liveDb -PathType Leaf
+    $liveDbHashBefore = if ($liveDbExisted) { (Get-FileHash -LiteralPath $liveDb -Algorithm SHA256).Hash } else { '' }
+    $rehState = Join-Path $tmpRoot 'state'
+    $null = New-Item -ItemType Directory -Path $rehState -Force
+    $rehDb = Join-Path $rehState 'bhkit-lease.sqlite'
+    if ($liveDbExisted) {
+      Copy-Item -LiteralPath $liveDb -Destination $rehDb -Force
+      foreach ($side in @('-wal', '-shm')) {
+        $sp = "$liveDb$side"
+        if (Test-Path -LiteralPath $sp -PathType Leaf) {
+          Copy-Item -LiteralPath $sp -Destination "$rehDb$side" -Force
+        }
+      }
+    }
+    $env:BH_LEASE_DB = $rehDb
+    $psExe = (Get-Process -Id $PID).Path
+    $childArgs = @('-NoProfile', '-File', $PSCommandPath,
+      '-Mode', 'Rollback', '-ReleaseId', $ReleaseId,
+      '-TargetDir', $rehTarget, '-ReleasesDir', $rehReleases,
+      '-PythonExe', $script:PyExe)
+    if ($AllowModuleLoss) { $childArgs += '-AllowModuleLoss' }
+    if ($AllowSchemaDowngrade) { $childArgs += '-AllowSchemaDowngrade' }
+    Write-Output "rehearsal: running rollback on temp copy ($tmpRoot)"
+    $prevEA = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      & $psExe @childArgs
+      $code = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $prevEA
+    }
+    if ($code -eq 0) {
+      # Verify the rehearsed release: imports were probed inside the child
+      # rollback; here run the offline selftest cases (lease l1..l6).
+      $rehCur = Get-Content -LiteralPath (Join-Path $rehTarget 'current.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+      $rehRel = [string]$rehCur.release_dir
+      if (-not [System.IO.Path]::IsPathRooted($rehRel)) {
+        $rehRel = Join-Path $rehTarget $rehRel
+      }
+      $rehRel = [System.IO.Path]::GetFullPath($rehRel)
+      if (-not (Invoke-OfflineSelftest $rehRel)) { $code = 1 }
+    }
+  } catch {
+    Write-Output "rehearsal FAILED: $($_.Exception.Message)"
+    $code = 1
+  } finally {
+    $env:BH_LEASE_DB = $prevLeaseDb
+    Remove-Staging $tmpRoot
+  }
+  $hashAfter = Get-InstallRootHash $liveRoots
+  Write-Output "rehearsal live-root hash (after):  $hashAfter"
+  if ($hashAfter -ne $hashBefore) {
+    Write-Output "rehearsal FAILED: live install changed during rehearsal"
+    exit 1
+  }
+  # The lease DB lives outside the hashed roots, so check it explicitly.
+  $liveDbNow = Test-Path -LiteralPath $liveDb -PathType Leaf
+  if ($liveDbNow -ne $liveDbExisted) {
+    Write-Output "rehearsal FAILED: live lease DB presence changed during rehearsal ($liveDb)"
+    exit 1
+  }
+  if ($liveDbExisted) {
+    $h1 = (Get-FileHash -LiteralPath $liveDb -Algorithm SHA256).Hash
+    if ($liveDbHashBefore -and $h1 -ne $liveDbHashBefore) {
+      Write-Output "rehearsal FAILED: live lease DB modified during rehearsal ($liveDb)"
+      exit 1
+    }
+  }
+  exit $code
 }
 
 # --- unchanged bootstrap seeding (-WorkDir / -GlobalHelpers) --------------------
