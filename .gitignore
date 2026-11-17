@@ -13,3 +13,8 @@ benchmark/results/
 
 # stress/selftest runtime evidence (T-216)
 tests/_out/
+
+# coverage artifacts (coverage-gate.py)
+.coverage
+.coverage.*
+htmlcov/
