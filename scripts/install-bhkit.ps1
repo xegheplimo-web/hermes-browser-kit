@@ -36,11 +36,13 @@ $ErrorActionPreference = 'Stop'
 #   Rollback       re-point current.json at a pinned, re-hashed release
 # -FlipTo <id> is the backward-compatible alias for -Mode Rollback -ReleaseId.
 #
-# INVARIANTS (D-052):
-#   * a sealed release dir is IMMUTABLE -- never rewritten, never deleted
-#     except by the GC path, which refuses active / previous / pinned /
-#     in-use releases (and fails closed when lease.py is absent);
-#   * every deletion lives inside Remove-Release or Remove-Staging;
+# INVARIANTS (D-052, T-245b):
+#   * a sealed release dir is IMMUTABLE -- never rewritten; the GC path
+#     refuses active / previous / pinned / in-use releases (and fails
+#     closed when lease.py is absent) and only ever RENAMES a collectable
+#     one into <releases>\.gc\ -- never deletes it in place;
+#   * every deletion lives inside Remove-Staging (release dirs reach it
+#     only as aged .gc quarantine entries via Invoke-QuarantinePurge);
 #   * during MigrateLegacy at least two hash-verified copies exist at all
 #     times (staging/release + pre-shim).
 #
@@ -217,17 +219,105 @@ function Write-ReleaseManifest([string]$releaseDir, [string]$ver, [string]$relea
 
 function Remove-Staging([string]$path) {
   # The ONLY place installer scratch artifacts may be deleted: .staging-*
-  # dirs, *.staged pointers, *.bak backups, tmp pin files. Never release
-  # content, never flat-install content.
+  # dirs, *.staged pointers, *.bak backups, tmp pin files, and aged entries
+  # inside the .gc quarantine (via Invoke-QuarantinePurge). Never live
+  # release content, never flat-install content.
   if (Test-Path -LiteralPath $path) {
     Remove-Item -LiteralPath $path -Recurse -Force
   }
 }
 
+function Quarantine-Release([string]$dir) {
+  # T-245b: a collectable release dir is NEVER deleted in place -- it is
+  # renamed into <releases>\.gc\<name>-<yyyyMMddTHHmmssZ> on the SAME
+  # volume. On NTFS the rename itself fails while any handle (cwd, open
+  # file, mmap) is live inside the tree, so the move is a kernel-level
+  # liveness proof on top of the lease.py verdict. Every failure keeps
+  # the dir exactly where it is; nothing is ever copy-then-deleted.
+  # Returns @{ moved; dest; reason }.
+  $result = [pscustomobject]@{ moved = $false; dest = $null; reason = $null }
+  if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+    $result.reason = 'source-missing'
+    return $result
+  }
+  $parent = Split-Path $dir -Parent
+  $gcRoot = Join-Path $parent '.gc'
+  # release names may contain '+' (e.g. 0.5.0+abc123) which the .gc purge
+  # regex rejects -- map every unsafe char to '-' so quarantined names
+  # always stay purgeable.
+  $safe = ($dir | Split-Path -Leaf) -replace '[^A-Za-z0-9._-]', '-'
+  $stamp = [DateTime]::UtcNow.ToString(
+    'yyyyMMdd''T''HHmmss''Z''', [Globalization.CultureInfo]::InvariantCulture)
+  $dst = Join-Path $gcRoot "$safe-$stamp"
+  # Same-volume proof: compare volume roots of source and of the .gc
+  # PARENT (resolved through a reparse point, so a junctioned .gc on
+  # another volume reads as cross-volume). Directory.Move would throw
+  # anyway -- this just names the reason 'cross-volume' instead of
+  # 'rename-failed'.
+  $dstParent = $parent
+  $gcItem = Get-Item -LiteralPath $gcRoot -Force -ErrorAction SilentlyContinue
+  if ($gcItem -and $gcItem.LinkType) {
+    $t = @($gcItem.Target) | Select-Object -First 1
+    if ($t) { $dstParent = [System.IO.Path]::GetFullPath($t) }
+  }
+  $srcRoot = [System.IO.Path]::GetPathRoot(
+    [System.IO.Path]::GetFullPath($dir))
+  $dstRoot = [System.IO.Path]::GetPathRoot(
+    [System.IO.Path]::GetFullPath($dstParent))
+  if (-not $srcRoot -or -not $dstRoot -or $srcRoot -ne $dstRoot) {
+    $result.reason = 'cross-volume'
+    return $result
+  }
+  try {
+    $null = [System.IO.Directory]::CreateDirectory($gcRoot)
+    if (Test-Path -LiteralPath $dst -PathType Container) {
+      $result.reason = 'dest-exists'
+      return $result
+    }
+    [System.IO.Directory]::Move($dir, $dst)
+    $result.moved = $true
+    $result.dest = $dst
+  } catch {
+    $result.reason = "rename-failed: $($_.Exception.Message)"
+  }
+  return $result
+}
+
 function Remove-Release([string]$dir) {
-  # The ONLY function allowed to delete a sealed release dir. Reachable
-  # solely from Invoke-ReleaseGC after every refusal check has passed.
-  Remove-Item -LiteralPath $dir -Recurse -Force
+  # DEPRECATED (T-245b): sealed release dirs are quarantined by rename,
+  # never deleted in place. Kept only so stale callers still get the safe
+  # behaviour plus a warning.
+  Write-Warning "Remove-Release is deprecated -- quarantining '$dir' instead of deleting."
+  return (Quarantine-Release $dir)
+}
+
+function Invoke-QuarantinePurge {
+  # T-245b: the ONLY place quarantined release content is really deleted.
+  # Runs BEFORE GC on every Build; deletes entries inside
+  # <releases>\.gc\ whose names match '<safe>-<yyyyMMddTHHmmssZ>' AND
+  # whose LastWriteTimeUtc is older than 7 days. Anything else is left
+  # alone (bad names warn). Deletion itself goes through Remove-Staging.
+  # Returns the number of entries purged; failures warn, never block GC.
+  $purged = 0
+  $gcRoot = Join-Path $ReleasesDir '.gc'
+  if (-not (Test-Path -LiteralPath $gcRoot -PathType Container)) {
+    return 0
+  }
+  $cutoff = [DateTime]::UtcNow.AddDays(-7)
+  foreach ($e in @(Get-ChildItem -LiteralPath $gcRoot -Force)) {
+    if ($e.Name -notmatch '^[A-Za-z0-9._-]+-\d{8}T\d{6}Z$') {
+      Write-Warning "quarantine purge: skipping '$($e.Name)' -- name does not match '<release>-<yyyyMMddTHHmmssZ>'"
+      continue
+    }
+    if ($e.LastWriteTimeUtc -ge $cutoff) { continue }
+    try {
+      Remove-Staging $e.FullName
+      $purged++
+    } catch {
+      Write-Warning "quarantine purge: could not remove '$($e.FullName)': $($_.Exception.Message)"
+    }
+  }
+  return $purged
 }
 
 function Invoke-AtomicFlip([string]$staged, [string]$current) {
@@ -467,12 +557,20 @@ function Invoke-ReleaseGC([string]$activeDir, [string]$prevDir) {
   # and the release's own lease.py returns the POSITIVE collectable verdict
   # (T-245: exit 10 + matching release_dir). Every other outcome keeps the
   # dir -- an old lease.py, a crashed interpreter, a stale $LASTEXITCODE, an
-  # unreadable registry can never be mistaken for "delete".
+  # unreadable registry can never be mistaken for "delete". T-245b: "removed"
+  # means QUARANTINED -- renamed into <releases>\.gc\ on the same volume,
+  # purged for real only after 7 days (Invoke-QuarantinePurge, run first;
+  # a purge failure warns and never blocks GC).
+  $purged = 0
+  try { $purged = [int](Invoke-QuarantinePurge) }
+  catch { Write-Host "WARNING: quarantine purge failed: $($_.Exception.Message)" }
+  $quarantined = 0
   $keep = [Math]::Max(2, $KeepReleases)
   $pinned = @{}
   foreach ($p in (Read-Pins)) { $pinned[[string]$p.release_id] = $true }
   $dirs = @(Get-ChildItem -LiteralPath $ReleasesDir -Directory |
-    Where-Object { $_.Name -notlike '.staging-*' } | Sort-Object CreationTime)
+    Where-Object { $_.Name -notlike '.staging-*' -and $_.Name -ne '.gc' } |
+    Sort-Object CreationTime)
   while ($dirs.Count -gt $keep) {
     $removed = $false
     foreach ($d in $dirs) {
@@ -510,11 +608,16 @@ function Invoke-ReleaseGC([string]$activeDir, [string]$prevDir) {
       }
       $vj = Read-VerdictLine $out
       if (Test-CollectableVerdict $vj $code $full) {
-        Remove-Release $d.FullName
-        Write-Host "gc'd release $($d.Name) (positive collectable verdict, $($dirs.Count) -> $($dirs.Count - 1) releases)"
-        $dirs = @($dirs | Where-Object { $_.FullName -ne $d.FullName })
-        $removed = $true
-        break
+        $q = Quarantine-Release $d.FullName
+        if ($q.moved) {
+          $quarantined++
+          Write-Host "gc'd release $($d.Name) -> $($q.dest) (positive collectable verdict, $($dirs.Count) -> $($dirs.Count - 1) releases)"
+          $dirs = @($dirs | Where-Object { $_.FullName -ne $d.FullName })
+          $removed = $true
+          break
+        }
+        Write-Host "keep release $($d.Name) -- quarantine refused ($($q.reason))"
+        continue
       }
       if ($code -eq 10) {
         Write-Host "keep release $($d.Name) -- collectable verdict names a different dir (GC fails closed)"
@@ -530,6 +633,7 @@ function Invoke-ReleaseGC([string]$activeDir, [string]$prevDir) {
     }
     if (-not $removed) { break }  # nothing GC-safe left; floor/liveness respected
   }
+  Write-Host "quarantined=$quarantined purged=$purged kept=$($dirs.Count)"
 }
 
 # --- resolve layout -------------------------------------------------------------
