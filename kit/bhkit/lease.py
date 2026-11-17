@@ -160,6 +160,13 @@ def _connect():
 # release dir with live pids is never GC'd (D-019).
 
 
+# Registry heartbeat freshness window (T-244). A dead pid whose heartbeat is
+# newer than this may be a just-died owner or a reused pid — ambiguous, so the
+# release dir is kept. Beyond it the row is provably stale and a dead pid no
+# longer blocks GC. Pid liveness alone still blocks GC at any heartbeat age.
+_REGISTRY_HB_FRESH = 120.0
+
+
 def _self_release():
     """``(version, release_dir)`` this process is running from — best effort.
 
@@ -252,22 +259,33 @@ def registry_deregister(pid=None):
 
 
 def _registry_release_if_idle(con, pid):
-    """Inside a release txn: drop the pid's registry row when it owns no
-    remaining live lease; else just refresh the heartbeat."""
+    """Inside a release txn: drop the pid's registry row when no live lease
+    can be attributed to it; else just refresh the heartbeat.
+
+    Fail closed (T-244): attribution parses ``owner_run_id`` as
+    ``host:pid:tail``. A live lease whose run id does not parse (custom
+    run ids) may still belong to this process — the row is kept, and its
+    heartbeat refreshed, rather than dropped while the pid is provably
+    not idle."""
     now = time.time()
     rid = os.environ.get("BH_RUN_ID")
-    host_pid = "%s:%d:%%" % (socket.gethostname(), pid)
-    row = con.execute(
-        "SELECT COUNT(*) FROM leases WHERE expires_at>?"
-        " AND (owner_run_id LIKE ?" + (" OR owner_run_id=?" if rid else "") + ")",
-        (now, host_pid) + ((rid,) if rid else ()),
-    ).fetchone()
-    if row is None or int(row[0]) == 0:
-        con.execute("DELETE FROM registry WHERE pid=?", (pid,))
+    host = socket.gethostname().lower()
+    rows = con.execute(
+        "SELECT owner_run_id FROM leases WHERE expires_at>?", (now,)
+    ).fetchall()
+    live = False
+    for (owner,) in rows:
+        if rid and owner == rid:
+            live = True
+            break
+        parsed = _run_id_pid(owner)
+        if parsed is None or parsed == (host, pid):
+            live = True
+            break
+    if live:
+        con.execute("UPDATE registry SET heartbeat=? WHERE pid=?", (now, pid))
     else:
-        con.execute(
-            "UPDATE registry SET heartbeat=? WHERE pid=?", (now, pid)
-        )
+        con.execute("DELETE FROM registry WHERE pid=?", (pid,))
 
 
 def registry_snapshot():
@@ -305,27 +323,43 @@ def release_in_use(release_dir):
     """Is ``release_dir`` still used by a live pid per the registry?
 
     ``{in_use, pids, release_dir}`` — a row counts only when its recorded
-    ``release_dir`` resolves to this directory AND the pid is still alive.
-    Dead-pid rows never block GC (crash without deregister stays safe).
+    ``release_dir`` resolves to this directory AND the pid is still alive
+    OR its heartbeat is still fresh: a just-died owner and a reused pid
+    are indistinguishable, so GC may delete only when the pid is dead AND
+    the heartbeat is overdue. Dead-pid rows never block GC past the
+    freshness window (crash without deregister stays safe), and rows with
+    impossible pids are forged data — their heartbeats earn no trust.
+
+    Fail closed: a registry that cannot be read — missing, corrupt,
+    locked, or unwritable — cannot prove the dir idle, so it reports
+    ``in_use`` rather than let the deployer GC a live dir.
     """
     target = os.path.normpath(os.path.abspath(str(release_dir)))
-    con = _connect()
+    unreadable = {"in_use": True, "pids": [],
+                  "release_dir": str(release_dir)}
     try:
-        rows = con.execute(
-            "SELECT pid,release_dir FROM registry"
-        ).fetchall()
-    finally:
-        con.close()
-    live = []
-    for pid, rel in rows:
-        if not rel:
-            continue
-        if os.path.normpath(os.path.abspath(rel)) != target:
-            continue
-        if _pid_alive(pid):
-            live.append(pid)
-    return {"in_use": bool(live), "pids": sorted(live),
-            "release_dir": str(release_dir)}
+        if not os.path.isfile(_db_path()):
+            return unreadable
+        con = _connect()
+        try:
+            rows = con.execute(
+                "SELECT pid,release_dir,heartbeat FROM registry"
+            ).fetchall()
+        finally:
+            con.close()
+        now = time.time()
+        live = [
+            pid for pid, rel, heartbeat in rows
+            if rel
+            and os.path.normpath(os.path.abspath(rel)) == target
+            and (_pid_alive(pid)
+                 or (_pid_plausible(pid)
+                     and now - float(heartbeat or 0) < _REGISTRY_HB_FRESH))
+        ]
+        return {"in_use": bool(live), "pids": sorted(live),
+                "release_dir": str(release_dir)}
+    except Exception:
+        return unreadable
 
 
 def _acquire_once(instance, target_id, run_id, ttl):
@@ -581,6 +615,42 @@ def _pid_alive(pid):
         return True
     except OSError:
         return False
+
+
+def _pid_plausible(pid):
+    """Could ``pid`` be a real process id on this platform?
+
+    A registry row whose pid could never exist is forged/corrupt data —
+    trusting its heartbeat would let a fake row pin a release dir
+    forever. Windows pids are always even and below 2**31; POSIX pids are
+    bounded by pid_max (<= 2**22 on Linux).
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        return pid % 2 == 0
+    return pid <= 4194304
+
+
+def _run_id_pid(owner_run_id):
+    """Parse a ``host:pid:tail`` run id -> ``(host_lower, pid_int)``.
+
+    ``None`` when the run id cannot be attributed to a pid (custom run
+    ids, malformed or non-positive pids) — an unattributable live lease
+    cannot prove any particular process idle.
+    """
+    try:
+        host, pid, _tail = str(owner_run_id).rsplit(":", 2)
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    return host.lower(), pid
 
 
 def _orphaned(owner_run_id):

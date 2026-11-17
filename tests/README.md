@@ -168,9 +168,11 @@ Notes:
 and `kit/bhkit/action_guard.py` against the oracle in the T-243 v2 card —
 observable effects only (registry/lease rows, dispatched-fn call counts,
 caller-level CLI exit codes), all state in `tempfile.mkdtemp()`, `kit/bhkit/*`
-never modified. Several tests are EXPECTED to fail on current code: each
-failure is a reproduced oracle violation recorded in `NOTES-t243.md` (bugs
-B1–B3), not a test bug — do not "fix" them to green without fixing the code.
+never modified. Several tests were EXPECTED to fail on pre-T-244 code: each
+failure was a reproduced oracle violation recorded in `NOTES-t243.md` (bugs
+B1–B3), not a test bug. T-244 fixed `lease.py` (registry fail-closed), the
+`@unittest.expectedFailure` markers were removed, and the tests now pass as
+normal regression coverage — see `NOTES-t244.md`.
 
 Mutation proof: copy `kit/` to a temp dir, edit one file, and run
 `T243_KIT_DIR=<tmp>/kit python -m unittest tests.test_t243_decision.<Class>.<test>`
