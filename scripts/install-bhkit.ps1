@@ -196,14 +196,14 @@ function Get-TreeHashDiff([string]$srcPkg, [string]$dstPkg) {
   $src = @{}
   $dst = @{}
   foreach ($f in @(Get-ChildItem -LiteralPath $srcPkg -Recurse -File)) {
-    $rel = (Get-RelativePath $srcPkg $f.FullName) -replace '\', '/'
+    $rel = (Get-RelativePath $srcPkg $f.FullName).Replace([char]92, [char]47)
     if (($rel -split '/') -contains '__pycache__') { continue }
     if ($f.Name.ToLowerInvariant().EndsWith('.pyc')) { continue }
     if (Test-IsRootArtifact $srcPkg $f) { continue }
     $src[$rel] = $f
   }
   foreach ($f in @(Get-ChildItem -LiteralPath $dstPkg -Recurse -File)) {
-    $rel = (Get-RelativePath $dstPkg $f.FullName) -replace '\', '/'
+    $rel = (Get-RelativePath $dstPkg $f.FullName).Replace([char]92, [char]47)
     $dst[$rel] = $f
   }
   $lines = @()
