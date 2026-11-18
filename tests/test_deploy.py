@@ -620,6 +620,28 @@ class InstallerTests(EnvCase):
         self.assertNotIn("0.5.1-t", left)  # unpinned, no live pid -> gc'd
         self.assertIn("keep release 0.5.0", self._last.stdout)
 
+    def test_gc_refuses_release_with_garbage_pid(self):
+        # T-259 regression: a registry row whose pid can never be a live
+        # process is UNKNOWN, not dead -- GC must keep the release
+        # (fail closed), exactly like the live-pid case above. pid=-1 is
+        # implausible on every platform (_pid_plausible rejects it), so
+        # release_in_use reports unknown-pid -> in_use.
+        self.run_install()                                        # 0.6.0rc1+hh
+        rel_old = os.path.join(self.releases, "0.5.0")
+        rel_dead = os.path.join(self.releases, "0.5.1-t")
+        build_release(rel_old, "0.5.0")
+        build_release(rel_dead, "0.5.1-t")
+        lease_mod = _spec_load(
+            os.path.join(rel_old, "bhkit", "lease.py"), "lease_gc_garbage")
+        old = lease_mod.registry_register(version="0.5.0",
+                                          release_dir=rel_old, pid=-1)
+        self.assertTrue(old["ok"])
+        self.run_install("-SourceDir", self._src("0.5.2-t"))
+        left = sorted(os.listdir(self.releases))
+        self.assertIn("0.5.0", left)   # unknown pid -> protected
+        self.assertNotIn("0.5.1-t", left)  # unpinned, provably idle -> gc'd
+        self.assertIn("keep release 0.5.0", self._last.stdout)
+
     def test_legacy_flat_install_archived(self):
         # simulate the production pre-T-219a layout: flat package, no shim,
         # and (like the real 0.5.0 install) no lease/guard/probe modules.
