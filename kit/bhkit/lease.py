@@ -390,6 +390,42 @@ def _lease_horizon(expires_at, live_at, now):
     return min(exp, min(liv, now) + _TTL_MAX)
 
 
+def _get_long_path_name(path):
+    """Expand 8.3 short names via GetLongPathNameW; ``None`` otherwise."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(32767)
+        n = ctypes.windll.kernel32.GetLongPathNameW(path, buf, len(buf))
+        if 0 < n < len(buf):
+            return buf.value
+    except Exception:
+        pass
+    return None
+
+
+def _canonical_dir(path):
+    r"""Canonical spelling for release_dir identity (T-263).
+
+    ``normcase(realpath(...))`` plus ``\\?\`` stripping and 8.3 expansion
+    on Windows. Without it the same dir spelled under an 8.3 alias,
+    different case, or extended-length prefix compares unequal — a live
+    registry row goes invisible and GC deletes a release a live pid still
+    holds. This only widens matches; every "unknown" still keeps the dir.
+    """
+    p = os.path.realpath(str(path))
+    if p[:4] == "\\\\?\\":
+        p = p[4:]
+        if p[:4].lower() == "unc\\":
+            p = "\\\\" + p[4:]
+    long = _get_long_path_name(p)
+    if long is not None:
+        p = long
+    return os.path.normcase(p)
+
+
 def release_in_use(release_dir):
     """Is ``release_dir`` still used — provably?
 
@@ -416,7 +452,7 @@ def release_in_use(release_dir):
     locked, or unwritable — cannot prove the dir idle, so it reports
     ``in_use`` rather than let the deployer GC a live dir.
     """
-    target = os.path.normpath(os.path.abspath(str(release_dir)))
+    target = _canonical_dir(release_dir)
     unreadable = {"in_use": True, "pids": [],
                   "release_dir": str(release_dir),
                   "reason": "registry-unreadable"}
@@ -452,7 +488,7 @@ def release_in_use(release_dir):
         live = set()
         reasons = set()
         for pid, rel, heartbeat in rows:
-            if not rel or os.path.normpath(os.path.abspath(rel)) != target:
+            if not rel or _canonical_dir(rel) != target:
                 continue
             try:
                 hb = float(heartbeat or 0)
@@ -485,7 +521,7 @@ def release_in_use(release_dir):
                     break
                 owner_pid = parsed[1]
                 elsewhere = any(
-                    r and os.path.normpath(os.path.abspath(r)) != target
+                    r and _canonical_dir(r) != target
                     for r in pid_dirs.get(owner_pid, ()))
                 if not elsewhere:
                     live.add(owner_pid)
