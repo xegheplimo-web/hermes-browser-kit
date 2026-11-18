@@ -264,10 +264,29 @@ class RehearseRollbackTests(RollbackHonestyCase):
         self.assertEqual(_root_hash(*roots), before_hash)
         self.assertEqual(self.current_json_text(), cur_before)
 
-        # temp rehearsal root removed
+        # temp rehearsal root removed -- scoped to dirs this run could
+        # have created; foreign bhkit-rehearse-* dirs may come and go
         rehearse_after = set(glob.glob(os.path.join(tmpdir,
                                                     "bhkit-rehearse-*")))
-        self.assertEqual(rehearse_after, rehearse_before)
+        self.assertEqual(rehearse_after - rehearse_before, set())
+
+    def test_rehearse_rollback_preserves_foreign_rehearse_dirs(self):
+        """A foreign bhkit-rehearse-* dir (another run's scratch) must
+        still be present after this rehearsal -- the installer only ever
+        removes the dir it created itself."""
+        self.healthy_pair()
+        rid = "0.5.0+bbbb0002"
+        self.add_release(rid, ALL_MODULES)
+        foreign = os.path.join(tempfile.gettempdir(),
+                               "bhkit-rehearse-19990101-000000000-999999")
+        _write(os.path.join(foreign, "marker.txt"), "foreign\n")
+        self.addCleanup(shutil.rmtree, foreign, True)
+
+        r = self.run_install("-Mode", "RehearseRollback", "-ReleaseId", rid)
+        self.assertIn("PASS", r.stdout)
+        self.assertIn("rolled back to %s" % rid, r.stdout)
+        self.assertEqual(_read(os.path.join(foreign, "marker.txt")),
+                         "foreign\n")
 
     def test_manifest_release_with_broken_import_refused(self):
         """A manifest-bearing release must satisfy its own imports, not just
