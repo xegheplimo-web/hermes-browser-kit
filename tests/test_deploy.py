@@ -93,7 +93,7 @@ def write_current(path, version, release_dir):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     rel = os.path.relpath(release_dir, os.path.dirname(path))
     data = {"schema": 1, "version": version, "release_dir": rel}
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f)
     return data
 
@@ -195,7 +195,7 @@ class ProbeTests(EnvCase):
     def test_probe_fail_invalid_current(self):
         cur = os.path.join(self.lib(), "bhkit", "current.json")
         os.makedirs(os.path.dirname(cur))
-        with open(cur, "w") as f:
+        with open(cur, "w", encoding="utf-8") as f:
             f.write("{not json")
         r = self.run_probe("--current", cur)
         self.assertEqual(r.returncode, 1)
@@ -239,7 +239,7 @@ class ProbeTests(EnvCase):
     def test_probe_kill_flag_set_still_passes(self):
         lib, rel, cur = self._layout()
         flag = os.path.join(self.tmp, "ks.flag")
-        with open(flag, "w") as f:
+        with open(flag, "w", encoding="utf-8") as f:
             f.write("stop")
         r = self.run_probe("--release-dir", rel, "--current", cur,
                            "--kill-flag", flag)
@@ -335,7 +335,7 @@ class GuardSafetyTests(EnvCase):
 
     def test_invalid_current_in_deploy_context_skews(self):
         cur = os.path.join(self.tmp, "current.json")
-        with open(cur, "w") as f:
+        with open(cur, "w", encoding="utf-8") as f:
             f.write("{broken")
         os.environ["BH_CURRENT"] = cur
         self.ag.enable()
@@ -499,7 +499,7 @@ class InstallerTests(EnvCase):
         init = os.path.join(src, "__init__.py")
         content = _read(init).replace(
             '__version__ = "0.6.0rc1"', '__version__ = "%s"' % version)
-        with open(init, "w") as f:
+        with open(init, "w", encoding="utf-8") as f:
             f.write(content)
         return os.path.dirname(src)
 
@@ -550,7 +550,7 @@ class InstallerTests(EnvCase):
             if fn.endswith(".py") and fn != "lease.py":  # registry check dies
                 shutil.copy(os.path.join(BHKIT_SRC, fn), os.path.join(bad_src, fn))
         init = os.path.join(bad_src, "__init__.py")
-        with open(init, "w") as f:
+        with open(init, "w", encoding="utf-8") as f:
             f.write(_read(os.path.join(BHKIT_SRC, "__init__.py")).replace(
                 '__version__ = "0.6.0rc1"', '__version__ = "9.9.9-bad"'))
         r = self.run_install("-SourceDir", os.path.dirname(bad_src), expect=None)
@@ -565,7 +565,7 @@ class InstallerTests(EnvCase):
         cur = os.path.join(self.libdir, "current.json")
         before = _read(cur)
         # simulate a writer killed after writing a partial staged file
-        with open(cur + ".staged", "w") as f:
+        with open(cur + ".staged", "w", encoding="utf-8") as f:
             f.write('{"version": "0.0.0-corrupt", "release_')
         # readers see only the intact pointer
         r = self.run_probe("--current", cur)
@@ -620,6 +620,28 @@ class InstallerTests(EnvCase):
         self.assertNotIn("0.5.1-t", left)  # unpinned, no live pid -> gc'd
         self.assertIn("keep release 0.5.0", self._last.stdout)
 
+    def test_gc_refuses_release_with_garbage_pid(self):
+        # T-259 regression: a registry row whose pid can never be a live
+        # process is UNKNOWN, not dead -- GC must keep the release
+        # (fail closed), exactly like the live-pid case above. pid=-1 is
+        # implausible on every platform (_pid_plausible rejects it), so
+        # release_in_use reports unknown-pid -> in_use.
+        self.run_install()                                        # 0.6.0rc1+hh
+        rel_old = os.path.join(self.releases, "0.5.0")
+        rel_dead = os.path.join(self.releases, "0.5.1-t")
+        build_release(rel_old, "0.5.0")
+        build_release(rel_dead, "0.5.1-t")
+        lease_mod = _spec_load(
+            os.path.join(rel_old, "bhkit", "lease.py"), "lease_gc_garbage")
+        old = lease_mod.registry_register(version="0.5.0",
+                                          release_dir=rel_old, pid=-1)
+        self.assertTrue(old["ok"])
+        self.run_install("-SourceDir", self._src("0.5.2-t"))
+        left = sorted(os.listdir(self.releases))
+        self.assertIn("0.5.0", left)   # unknown pid -> protected
+        self.assertNotIn("0.5.1-t", left)  # unpinned, provably idle -> gc'd
+        self.assertIn("keep release 0.5.0", self._last.stdout)
+
     def test_legacy_flat_install_archived(self):
         # simulate the production pre-T-219a layout: flat package, no shim,
         # and (like the real 0.5.0 install) no lease/guard/probe modules.
@@ -671,7 +693,7 @@ class InstallerTests(EnvCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("bhkit shim", r.stderr)
         # invalid JSON -> same refusal
-        with open(cur, "w") as f:
+        with open(cur, "w", encoding="utf-8") as f:
             f.write("{oops")
         r = subprocess.run([sys.executable, "-c", code],
                            capture_output=True, text=True)

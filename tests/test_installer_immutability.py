@@ -417,6 +417,33 @@ class BuildImmutabilityTests(InstallerCase):
         self.assertIn("not a git work tree", r.stdout + r.stderr)
         self.assertEqual(len(_release_dirs(self.releases)), 1)
 
+    def test_build_refuses_unverifiable_tracked_list(self):
+        """Inside a git work tree an empty/failed tracked-file list is
+        unverifiable: the Build refuses rather than silently sealing
+        ignored bytes. -AllowAllFiles is the explicit, loud override."""
+        if not GIT:
+            if REQUIRED:
+                self.fail("BHKIT_REQUIRE_INSTALLER_TESTS=1 but git is "
+                          "unavailable")
+            self.skipTest("requires git")
+        src = self._src("0.6.0rc1")
+        _write(os.path.join(src, "tracked.txt"), "x\n")
+        _git(src, "init", "-q")
+        _git(src, "add", "tracked.txt")       # bhkit/ stays untracked
+        r = self.build("-SourceDir", src, expect=None)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("tracked file list could not be verified",
+                      r.stdout + r.stderr)
+        self.assertIn("-AllowAllFiles", r.stdout + r.stderr)
+        self.assertEqual(_release_dirs(self.releases), [])
+        # the explicit override builds anyway and says so loudly
+        r = self.build("-SourceDir", src, "-AllowAllFiles")
+        self.assertIn("tracked-file verification failed",
+                      r.stdout + r.stderr)
+        (name,) = _release_dirs(self.releases)
+        self.assertTrue(os.path.isfile(os.path.join(
+            self.releases, name, "bhkit", "__init__.py")))
+
     def test_build_seals_non_ascii_tracked_files(self):
         """git ls-files -z emits UTF-8: a tracked non-ASCII filename must
         decode correctly and be sealed (PS 5.1 code-page decoding garbles

@@ -75,6 +75,32 @@ jobs:
       - name: Coverage gate (kit/bhkit)
         run: python scripts/coverage-gate.py
 
+  # The full suite only runs where PowerShell exists: the `offline` job's Linux
+  # run skips every installer/deploy test, so coverage floors measured there
+  # would be meaningless. This job is deliberately separate from
+  # integration-chrome: the pytest gate must not depend on a live Chrome, and a
+  # red browser job (its own long-standing tab-gone failure) must not hide a
+  # green pytest gate or vice versa.
+  windows-suite:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dev deps (pytest + pytest-cov)
+        run: pip install -r requirements-dev.txt
+      - name: pytest suite (full, Windows)
+        run: pytest -q
+
+      # CG_ENFORCE=1 makes the gate return a real verdict on any platform
+      # (the script otherwise only enforces on Windows detection).
+      - name: Coverage gate (kit/bhkit, enforced)
+        env:
+          CG_ENFORCE: "1"
+        run: python scripts/coverage-gate.py
+
   integration-chrome:
     runs-on: windows-latest
     timeout-minutes: 25

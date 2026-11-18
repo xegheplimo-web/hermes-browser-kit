@@ -12,6 +12,7 @@ param(
   [int]$KeepReleases = 2,
   [string]$FlipTo = "",
   [switch]$AllowDirty,
+  [switch]$AllowAllFiles,
   [string]$ExpectedHash = "",
   [string]$LegacyId = "",
   [string]$ReleaseId = "",
@@ -87,23 +88,40 @@ function Get-RelativePath([string]$fromDir, [string]$toPath) {
   return ($rel -replace '/', '\')
 }
 
+function Get-CanonicalPath([string]$path) {
+  # Canonical (long-form) absolute path. Get-ChildItem always returns long names,
+  # so a caller-supplied 8.3 path (CI temp dirs look like C:\Users\RUNNER~1\...)
+  # makes every FullName.Substring(root.Length) offset wrong and files silently
+  # drop out of the copy/hash sets. Resolve once, then compare like with like.
+  $item = Get-Item -LiteralPath $path -ErrorAction Stop
+  return $item.FullName.TrimEnd('\', '/')
+}
+
 function Test-IsRootArtifact([string]$rootFullName, [System.IO.FileInfo]$file) {
   # true only for <root>/manifest.json -- nested manifests belong to extensions and must be kept
   $rel = $file.FullName.Substring($rootFullName.TrimEnd('\','/').Length).TrimStart('\','/') -replace '\\','/'
   return ($rel -eq 'manifest.json')
 }
 
-function Get-SourceFiles([string]$srcPkg, [switch]$AllFiles) {
+function Get-SourceFiles([string]$srcPkg, [switch]$AllFiles, [switch]$AllowUnverified) {
   # Candidate files for a Build/Migrate copy. -AllFiles forces a plain
   # recursive disk listing (MigrateLegacy archives the LIVE flat install
   # byte-for-byte -- git tracking is irrelevant there and ls-files would
   # drop live modules). Otherwise, inside a git work tree only tracked
   # files are enumerated (git ls-files -- gitignored and untracked bytes
-  # never reach a sealed release); outside a work tree fall back to the
-  # disk listing and warn that ignored files may leak in.
+  # never reach a sealed release); a work tree whose tracked list is empty
+  # or cannot be verified is REFUSED unless -AllowUnverified (unverifiable
+  # => refuse, the same rule the rest of the installer follows). Outside a
+  # work tree fall back to the disk listing and warn that ignored files
+  # may leak in.
   if ($AllFiles) {
     return @(Get-ChildItem -LiteralPath $srcPkg -Recurse -File)
   }
+  # Canonicalize once: callers may pass an 8.3 path (CI temp dirs look like
+  # C:\Users\RUNNER~1\...) while git reports the toplevel in long form --
+  # mixing spellings makes the ls-files prefix and the per-file checks
+  # silently miss every file.
+  try { $srcPkg = Get-CanonicalPath $srcPkg } catch { }
   $top = $null
   if (Get-Command git -ErrorAction SilentlyContinue) {
     # native stderr under $ErrorActionPreference='Stop' throws
@@ -116,7 +134,9 @@ function Get-SourceFiles([string]$srcPkg, [switch]$AllFiles) {
   }
   $files = $null
   if ($top) {
-    $top = [System.IO.Path]::GetFullPath(("$top".Trim() -replace '/', '\')).TrimEnd('\', '/')
+    try { $top = Get-CanonicalPath "$top".Trim() } catch {
+      $top = [System.IO.Path]::GetFullPath(("$top".Trim() -replace '/', '\')).TrimEnd('\', '/')
+    }
     $prefix = (Get-RelativePath $top $srcPkg.TrimEnd('\', '/')) -replace '\\', '/'
     if (-not $prefix) { $prefix = '.' }
     # ls-files -z emits raw UTF-8 paths, but PS 5.1 decodes native stdout
@@ -146,11 +166,21 @@ function Get-SourceFiles([string]$srcPkg, [switch]$AllFiles) {
             $files += Get-Item -LiteralPath $full
           }
         }
+        # an empty tracked list inside a work tree is unverifiable, not
+        # 'nothing to seal' -- treat it like a failed ls-files
+        if ($files.Count -eq 0) { $files = $null }
       }
     } catch { $files = $null }
   }
   if ($null -eq $files) {
-    Write-Warning "source is not a git work tree -- copying all files (gitignored files may be included)"
+    if ($top -and -not $AllowUnverified) {
+      throw "refusing to build: '$srcPkg' is inside a git work tree but its tracked file list could not be verified (git ls-files failed or matched no files) -- pass -AllowAllFiles to override."
+    }
+    if ($top) {
+      Write-Warning "source is inside a git work tree but tracked-file verification failed -- -AllowAllFiles copies ALL files (gitignored files may be included)"
+    } else {
+      Write-Warning "source is not a git work tree -- copying all files (gitignored files may be included)"
+    }
     $files = @(Get-ChildItem -LiteralPath $srcPkg -Recurse -File)
   }
   return $files
@@ -178,6 +208,52 @@ function Get-ActiveReleaseId {
   } catch { return $null }
 }
 
+function Get-Sha256Hex([string]$path) {
+  # SHA-256 through .NET instead of Get-FileHash: that cmdlet ships in
+  # Microsoft.PowerShell.Utility and is NOT resolvable on every host (CI runners
+  # whose PSModulePath omits it), where every hash step aborted with
+  # "Get-FileHash is not recognized". Hashing must not depend on module autoload.
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $fs = [System.IO.File]::OpenRead($path)
+  try { $bytes = $sha.ComputeHash($fs) } finally { $fs.Dispose(); $sha.Dispose() }
+  return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+}
+
+function Get-TreeHashDiff([string]$srcPkg, [string]$dstPkg) {
+  # Human-readable drift report: up to 10 entries of
+  #   only-in-source / only-in-staging / differs (+ sizes)
+  # appended to the staging hash drift error.
+  $src = @{}
+  $dst = @{}
+  foreach ($f in @(Get-ChildItem -LiteralPath $srcPkg -Recurse -File)) {
+    $rel = (Get-RelativePath $srcPkg $f.FullName).Replace([char]92, [char]47)
+    if (($rel -split '/') -contains '__pycache__') { continue }
+    if ($f.Name.ToLowerInvariant().EndsWith('.pyc')) { continue }
+    if (Test-IsRootArtifact $srcPkg $f) { continue }
+    $src[$rel] = $f
+  }
+  foreach ($f in @(Get-ChildItem -LiteralPath $dstPkg -Recurse -File)) {
+    $rel = (Get-RelativePath $dstPkg $f.FullName).Replace([char]92, [char]47)
+    $dst[$rel] = $f
+  }
+  $lines = @()
+  foreach ($k in ($src.Keys | Sort-Object)) {
+    if (-not $dst.ContainsKey($k)) { $lines += "  only-in-source: $k"; continue }
+    $a = Get-Sha256Hex $src[$k].FullName
+    $b = Get-Sha256Hex $dst[$k].FullName
+    if ($a -ne $b) {
+      $lines += "  differs: $k ($($src[$k].Length) vs $($dst[$k].Length) bytes)"
+    }
+  }
+  foreach ($k in ($dst.Keys | Sort-Object)) {
+    if (-not $src.ContainsKey($k)) { $lines += "  only-in-staging: $k" }
+  }
+  if ($lines.Count -eq 0) { return "" }
+  $shown = @($lines | Select-Object -First 10)
+  $more = if ($lines.Count -gt 10) { "`n  ... $($lines.Count - 10) more" } else { "" }
+  return "`n" + ($shown -join "`n") + $more
+}
+
 function Get-TreeHash([string]$packageDir, [System.IO.FileInfo[]]$files = $null) {
   # CANONICAL tree hash (D-052). $packageDir is the bhkit package dir
   # (<release>\bhkit for a release, <TargetDir> for a flat install).
@@ -192,14 +268,14 @@ function Get-TreeHash([string]$packageDir, [System.IO.FileInfo[]]$files = $null)
   if (-not (Test-Path -LiteralPath $packageDir -PathType Container)) {
     throw "tree hash: package dir missing: '$packageDir'."
   }
-  $root = $packageDir.TrimEnd('\', '/')
+  $root = Get-CanonicalPath $packageDir
   if ($null -eq $files) { $files = @(Get-ChildItem -LiteralPath $root -Recurse -File) }
   $byPath = @{}
   foreach ($f in $files) {
     $rel = $f.FullName.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/'
     if (($rel -split '/') -contains '__pycache__') { continue }
     if ((Test-IsRootArtifact $root $f) -or $f.Name.ToLowerInvariant().EndsWith('.pyc')) { continue }
-    $byPath[$rel] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $byPath[$rel] = Get-Sha256Hex $f.FullName
   }
   $paths = @($byPath.Keys)
   [Array]::Sort($paths, [System.StringComparer]::Ordinal)
@@ -211,6 +287,7 @@ function Get-TreeHash([string]$packageDir, [System.IO.FileInfo[]]$files = $null)
 
 function Write-ReleaseManifest([string]$releaseDir, [string]$ver, [string]$releaseId, [string]$treeHash) {
   # SKILL.LOCK-style manifest: path -> sha256 (sorted, __pycache__ excluded).
+  $releaseDir = Get-CanonicalPath $releaseDir
   $files = Get-ChildItem -LiteralPath $releaseDir -Recurse -File |
     Where-Object { $_.FullName -notmatch '\\__pycache__\\' -and -not (Test-IsRootArtifact $releaseDir $_) } |
     Sort-Object FullName
@@ -218,7 +295,7 @@ function Write-ReleaseManifest([string]$releaseDir, [string]$ver, [string]$relea
   $total = 0
   foreach ($f in $files) {
     $rel = $f.FullName.Substring($releaseDir.Length).TrimStart('\', '/') -replace '\\', '/'
-    $sha = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sha = Get-Sha256Hex $f.FullName
     $list += [ordered]@{ path = $rel; bytes = $f.Length; sha256 = $sha }
     $total += $f.Length
   }
@@ -394,17 +471,26 @@ function Invoke-Probe([string]$releaseDir, [string]$currentPath, [string]$label)
     Write-Host "PROBE FAIL [$label]: probe.py missing at $probe"
     return $false
   }
+  # Merge stderr and keep going: with $ErrorActionPreference='Stop', any native
+  # stderr line throws NativeCommandError whose message is only the FIRST line of
+  # the child's traceback -- which is why a CI crash printed 'Traceback (most
+  # recent call last):' and nothing else. Capture everything, then decide.
+  $prevEA = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $global:LASTEXITCODE = 0
+  $rc = -1
   try {
     $out = & $script:PyExe $probe --release-dir $releaseDir --current $currentPath 2>&1
+    $rc = $LASTEXITCODE
   } catch {
-    # native stderr under $ErrorActionPreference='Stop' throws
-    # NativeCommandError (PS 5.1): a crashed probe is a FAILED probe, not a
-    # script abort that would skip the post-flip restore.
     Write-Host "probe[$label]: probe crashed: $($_.Exception.Message)"
-    return $false
+    $out = @()
+  } finally {
+    $ErrorActionPreference = $prevEA
   }
-  foreach ($line in $out) { Write-Host "probe[$label]: $line" }
-  return ($LASTEXITCODE -eq 0)
+  foreach ($line in @($out)) { Write-Host "probe[$label]: $line" }
+  if ($rc -ne 0) { Write-Host "probe[$label]: exit code $rc" }
+  return ($rc -eq 0)
 }
 
 # NOTE: the -c payload must contain NO double-quote characters -- PowerShell
@@ -704,11 +790,11 @@ function Get-InstallRootHash([string[]]$roots) {
       $rroot = $root.TrimEnd('\', '/')
       foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)) {
         $rel = $f.FullName.Substring($rroot.Length).TrimStart('\', '/') -replace '\\', '/'
-        $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $h = Get-Sha256Hex $f.FullName
         $lines += "$idx/$leaf/$rel $h"
       }
     } else {
-      $h = (Get-FileHash -LiteralPath $root -Algorithm SHA256).Hash.ToLowerInvariant()
+      $h = Get-Sha256Hex $root
       $lines += "$idx/$leaf $h"
     }
   }
@@ -902,6 +988,65 @@ function Invoke-ReleaseGC([string]$activeDir, [string]$prevDir) {
       }
       $vj = Read-VerdictLine $out
       if (Test-CollectableVerdict $vj $code $full) {
+        # The verdict compares release_dir as an exact string, but the same
+        # directory can be spelled differently in the registry (8.3 vs long
+        # form, different case): a live row under an alias spelling is
+        # invisible to it and the dir would be quarantined while still in
+        # use. Before deleting, re-ask the verdict for every registry
+        # spelling that canonically names this dir; quarantine only when
+        # ALL of them prove it idle. An unreadable snapshot or any
+        # non-collectable alias verdict keeps the dir (fail closed).
+        $aliasKeep = $false
+        $global:LASTEXITCODE = 0
+        $prevEA = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+          $snapOut = & $script:PyExe $leaseCli registry-snapshot 2>$null
+          $snapCode = $LASTEXITCODE
+        } catch { $snapOut = $null; $snapCode = -1 }
+        finally { $ErrorActionPreference = $prevEA }
+        $snap = $null
+        if ($snapCode -eq 0 -and $null -ne $snapOut) {
+          try { $snap = ($snapOut | Out-String) | ConvertFrom-Json -ErrorAction Stop } catch { $snap = $null }
+        }
+        $canonFull = $null
+        if ($null -ne $snap -and $null -ne $snap.PSObject.Properties['registry']) {
+          try { $canonFull = (Get-Item -LiteralPath $full -ErrorAction Stop).FullName } catch { $canonFull = $null }
+        }
+        if ($null -eq $snap -or $null -eq $canonFull) {
+          $aliasKeep = $true
+        } else {
+          $seen = @{}
+          foreach ($row in @($snap.registry)) {
+            $rel = [string]$row.release_dir
+            if (-not $rel -or $seen.ContainsKey($rel)) { continue }
+            $canonRel = $null
+            try { $canonRel = (Get-Item -LiteralPath $rel -ErrorAction Stop).FullName } catch { continue }
+            if (-not [string]::Equals($canonRel, $canonFull, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            $seen[$rel] = $true
+            # re-ask under the STORED spelling so lease.py's exact-string
+            # compare actually sees this row (and its lease horizons)
+            $global:LASTEXITCODE = 0
+            $prevEA = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              $aout = & $script:PyExe $leaseCli --verdict-token release-in-use $rel 2>$null
+              $acode = $LASTEXITCODE
+            } catch { $aout = $null; $acode = -1 }
+            finally { $ErrorActionPreference = $prevEA }
+            $avj = Read-VerdictLine $aout
+            $aFull = $null
+            try { $aFull = [System.IO.Path]::GetFullPath($rel) } catch { $aFull = $null }
+            if (-not (Test-CollectableVerdict $avj $acode $aFull)) {
+              $aliasKeep = $true
+              break
+            }
+          }
+        }
+        if ($aliasKeep) {
+          Write-Host "keep release $($d.Name) -- registry names this dir under another path spelling and the re-check did not prove it idle (GC fails closed)"
+          continue
+        }
         $q = Quarantine-Release $d.FullName
         if ($q.moved) {
           $quarantined++
@@ -964,6 +1109,8 @@ if (-not $PythonExe) {
   throw "no python found (set -PythonExe or BH_PYTHON) -- probe/registry steps are mandatory."
 }
 $script:PyExe = $PythonExe
+# Probe children print non-ASCII diagnostics; cp1252 stdout (CI) crashes them.
+$env:PYTHONIOENCODING = 'utf-8'
 
 $SHIM = @'
 """bhkit shim -- resolves the active release via current.json (T-219a).
@@ -1016,7 +1163,9 @@ function Copy-PackageFiles([string]$srcPkg, [string]$dstPkg, [System.IO.FileInfo
   # $files is the caller-enumerated source set (Get-SourceFiles: git-tracked
   # only inside a work tree, everything + a warning outside one); when not
   # given it is enumerated here.
-  $srcRoot = $srcPkg.TrimEnd('\', '/')
+  $srcPkg = Get-CanonicalPath $srcPkg
+  $dstPkg = Get-CanonicalPath $dstPkg
+  $srcRoot = $srcPkg
   if ($null -eq $files) { $files = @(Get-SourceFiles $srcPkg) }
   $files = @($files | Where-Object {
     $rel = $_.FullName.Substring($srcRoot.Length).TrimStart('\','/') -replace '\\','/'
@@ -1076,7 +1225,7 @@ if ($Mode -eq 'Build') {
   # identity = tree hash of the package content (version is only a label);
   # hash exactly the file set Copy-PackageFiles will seal (git ls-files
   # inside a work tree, all files + warning outside one)
-  $srcFiles = Get-SourceFiles $SourceBhkit
+  $srcFiles = Get-SourceFiles $SourceBhkit -AllowUnverified:$AllowAllFiles
   $srcHash = Get-TreeHash $SourceBhkit $srcFiles
   $newId = "$Version+$($srcHash.Substring(0, 8))"
   $ReleaseDir = Join-Path $ReleasesDir $newId
@@ -1149,8 +1298,10 @@ if ($Mode -eq 'Build') {
       $count = Copy-PackageFiles $SourceBhkit (Join-Path $staging 'bhkit') $srcFiles
       $stageHash = Get-TreeHash (Join-Path $staging 'bhkit')
       if ($stageHash -ne $srcHash) {
+        # Say WHICH file drifted: a bare hash pair cost a full CI round trip.
+        $diag = Get-TreeHashDiff $SourceBhkit (Join-Path $staging 'bhkit')
         Remove-Staging $staging
-        throw "staging hash drift ($stageHash != $srcHash) -- aborting before seal."
+        throw "staging hash drift ($stageHash != $srcHash) -- aborting before seal.$diag"
       }
       Write-ReleaseManifest $staging $Version $newId $srcHash
       [System.IO.Directory]::Move($staging, $ReleaseDir)
@@ -1300,8 +1451,11 @@ elseif ($Mode -eq 'MigrateLegacy') {
     Copy-PackageFiles $TargetDir (Join-Path $staging 'bhkit') $flatFiles | Out-Null
     $H2 = Get-TreeHash (Join-Path $staging 'bhkit')
     if ($H2 -ne $H) {
+      $diag = Get-TreeHashDiff $TargetDir (Join-Path $staging 'bhkit')
+      $srcN = @(Get-ChildItem -LiteralPath $TargetDir -Recurse -File).Count
+      $dstN = @(Get-ChildItem -LiteralPath (Join-Path $staging 'bhkit') -Recurse -File).Count
       Remove-Staging $staging
-      throw "staging copy drifted ($H2 != $H) -- aborting before move."
+      throw "staging copy drifted ($H2 != $H, src files=$srcN dst files=$dstN) -- aborting before move.$diag"
     }
     Invoke-FaultPoint 'migrate.after-copy'
     [System.IO.Directory]::Move($staging, $dest)
@@ -1558,7 +1712,7 @@ elseif ($Mode -eq 'RehearseRollback') {
     # dir, which the install-root hash does not cover (review finding, PR #7).
     $liveDb = Get-LeaseDbPath
     $liveDbExisted = Test-Path -LiteralPath $liveDb -PathType Leaf
-    $liveDbHashBefore = if ($liveDbExisted) { (Get-FileHash -LiteralPath $liveDb -Algorithm SHA256).Hash } else { '' }
+    $liveDbHashBefore = if ($liveDbExisted) { Get-Sha256Hex $liveDb } else { '' }
     $rehState = Join-Path $tmpRoot 'state'
     $null = New-Item -ItemType Directory -Path $rehState -Force
     $rehDb = Join-Path $rehState 'bhkit-lease.sqlite'
@@ -1619,7 +1773,7 @@ elseif ($Mode -eq 'RehearseRollback') {
     exit 1
   }
   if ($liveDbExisted) {
-    $h1 = (Get-FileHash -LiteralPath $liveDb -Algorithm SHA256).Hash
+    $h1 = Get-Sha256Hex $liveDb
     if ($liveDbHashBefore -and $h1 -ne $liveDbHashBefore) {
       Write-Output "rehearsal FAILED: live lease DB modified during rehearsal ($liveDb)"
       exit 1
