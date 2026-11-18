@@ -87,6 +87,15 @@ function Get-RelativePath([string]$fromDir, [string]$toPath) {
   return ($rel -replace '/', '\')
 }
 
+function Get-CanonicalPath([string]$path) {
+  # Canonical (long-form) absolute path. Get-ChildItem always returns long names,
+  # so a caller-supplied 8.3 path (CI temp dirs look like C:\Users\RUNNER~1\...)
+  # makes every FullName.Substring(root.Length) offset wrong and files silently
+  # drop out of the copy/hash sets. Resolve once, then compare like with like.
+  $item = Get-Item -LiteralPath $path -ErrorAction Stop
+  return $item.FullName.TrimEnd('\', '/')
+}
+
 function Test-IsRootArtifact([string]$rootFullName, [System.IO.FileInfo]$file) {
   # true only for <root>/manifest.json -- nested manifests belong to extensions and must be kept
   $rel = $file.FullName.Substring($rootFullName.TrimEnd('\','/').Length).TrimStart('\','/') -replace '\\','/'
@@ -238,7 +247,7 @@ function Get-TreeHash([string]$packageDir, [System.IO.FileInfo[]]$files = $null)
   if (-not (Test-Path -LiteralPath $packageDir -PathType Container)) {
     throw "tree hash: package dir missing: '$packageDir'."
   }
-  $root = $packageDir.TrimEnd('\', '/')
+  $root = Get-CanonicalPath $packageDir
   if ($null -eq $files) { $files = @(Get-ChildItem -LiteralPath $root -Recurse -File) }
   $byPath = @{}
   foreach ($f in $files) {
@@ -257,6 +266,7 @@ function Get-TreeHash([string]$packageDir, [System.IO.FileInfo[]]$files = $null)
 
 function Write-ReleaseManifest([string]$releaseDir, [string]$ver, [string]$releaseId, [string]$treeHash) {
   # SKILL.LOCK-style manifest: path -> sha256 (sorted, __pycache__ excluded).
+  $releaseDir = Get-CanonicalPath $releaseDir
   $files = Get-ChildItem -LiteralPath $releaseDir -Recurse -File |
     Where-Object { $_.FullName -notmatch '\\__pycache__\\' -and -not (Test-IsRootArtifact $releaseDir $_) } |
     Sort-Object FullName
@@ -1062,7 +1072,9 @@ function Copy-PackageFiles([string]$srcPkg, [string]$dstPkg, [System.IO.FileInfo
   # $files is the caller-enumerated source set (Get-SourceFiles: git-tracked
   # only inside a work tree, everything + a warning outside one); when not
   # given it is enumerated here.
-  $srcRoot = $srcPkg.TrimEnd('\', '/')
+  $srcPkg = Get-CanonicalPath $srcPkg
+  $dstPkg = Get-CanonicalPath $dstPkg
+  $srcRoot = $srcPkg
   if ($null -eq $files) { $files = @(Get-SourceFiles $srcPkg) }
   $files = @($files | Where-Object {
     $rel = $_.FullName.Substring($srcRoot.Length).TrimStart('\','/') -replace '\\','/'
