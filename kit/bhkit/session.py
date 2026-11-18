@@ -214,6 +214,36 @@ def selftest_cases():
         html = "<!doctype html><html><body>bhkit-t211 selftest " + marker + "</body></html>"
         return "data:text/html;charset=utf-8," + urllib.parse.quote(html)
 
+    def _wait_until(pred, timeout=2.0, interval=0.05):
+        """Poll pred() until truthy or the deadline; True on convergence.
+
+        Tab switches and closes settle asynchronously over CDP, so a state
+        read right after one can still observe the pre-change world. Bounded:
+        deadline + interval, never an open-ended sleep.
+        """
+        deadline = time.time() + timeout
+        while True:
+            try:
+                if pred():
+                    return True
+            except Exception:
+                pass
+            if time.time() >= deadline:
+                return False
+            time.sleep(interval)
+
+    def _cur_tab(h):
+        """h.current_tab() that never raises; None on any failure."""
+        try:
+            cur = h.current_tab()
+        except Exception:
+            return None
+        return cur if isinstance(cur, dict) else None
+
+    def _current_is(h, tid):
+        cur = _cur_tab(h)
+        return cur is not None and cur.get("targetId") == tid
+
     def s1_pin_roundtrip():
         h = runtime.h()
         h.goto_url(_data_url("s1"))
@@ -247,24 +277,48 @@ def selftest_cases():
 
     def s2_gone_unpin():
         h = runtime.h()
-        orig = h.current_tab()["targetId"]
+        cur0 = _cur_tab(h)
+        assert cur0 and cur0.get("targetId"), \
+            "s2 start: harness has no current tab: %r" % (cur0,)
+        orig = cur0["targetId"]
         tid = h.cdp("Target.createTarget", url="about:blank",
                     background=True)["targetId"]
         try:
             h.switch_tab(tid)
+            assert _wait_until(lambda: _current_is(h, tid)), \
+                "switch_tab(%s) never became current: %r" % (tid, _cur_tab(h))
             h.goto_url(_data_url("s2"))
             rec = pin_tab()
             assert rec["targetId"] == tid, (rec, tid)
             h.switch_tab(orig)
-            assert ensure_pinned() == {"ok": True, "drifted": True}
-            assert h.current_tab()["targetId"] == tid
+            assert _wait_until(lambda: _current_is(h, orig)), \
+                "switch_tab(%s) never became current: %r" % (orig, _cur_tab(h))
+            got = ensure_pinned()
+            assert got == {"ok": True, "drifted": True}, \
+                "ensure_pinned on drift: got=%r rec=%r tid=%r current=%r" % (
+                    got, rec, tid, _cur_tab(h))
+            assert _wait_until(lambda: _current_is(h, tid)), \
+                "ensure_pinned never re-attached to %s: %r" % (tid, _cur_tab(h))
             h.switch_tab(orig)
+            assert _wait_until(lambda: _current_is(h, orig)), \
+                "switch_tab(%s) never became current: %r" % (orig, _cur_tab(h))
             h.close_tab(tid)
+            closed = tid
+            assert _wait_until(lambda: _target_gone(h, closed)), \
+                "target %s still in Target.getTargets 2s after close_tab" % closed
             tid = None
-            assert ensure_pinned() == {"ok": False, "reason": "gone"}
-            assert unpin() == {"ok": True, "removed": True}
-            assert pinned() is None
-            assert ensure_pinned() == {"ok": False, "reason": "no-pin"}
+            got = ensure_pinned()
+            assert got == {"ok": False, "reason": "gone"}, \
+                "ensure_pinned after close_tab(%s): got=%r pinned=%r current=%r" % (
+                    closed, got, pinned(), _cur_tab(h))
+            res = unpin()
+            assert res == {"ok": True, "removed": True}, \
+                "unpin after gone: res=%r pinned=%r" % (res, pinned())
+            assert pinned() is None, \
+                "pin file still present after unpin: %r" % (pinned(),)
+            got = ensure_pinned()
+            assert got == {"ok": False, "reason": "no-pin"}, \
+                "ensure_pinned after unpin: got=%r" % (got,)
         finally:
             if tid is not None:
                 try:
