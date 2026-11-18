@@ -93,7 +93,7 @@ def write_current(path, version, release_dir):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     rel = os.path.relpath(release_dir, os.path.dirname(path))
     data = {"schema": 1, "version": version, "release_dir": rel}
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f)
     return data
 
@@ -195,7 +195,7 @@ class ProbeTests(EnvCase):
     def test_probe_fail_invalid_current(self):
         cur = os.path.join(self.lib(), "bhkit", "current.json")
         os.makedirs(os.path.dirname(cur))
-        with open(cur, "w") as f:
+        with open(cur, "w", encoding="utf-8") as f:
             f.write("{not json")
         r = self.run_probe("--current", cur)
         self.assertEqual(r.returncode, 1)
@@ -239,7 +239,7 @@ class ProbeTests(EnvCase):
     def test_probe_kill_flag_set_still_passes(self):
         lib, rel, cur = self._layout()
         flag = os.path.join(self.tmp, "ks.flag")
-        with open(flag, "w") as f:
+        with open(flag, "w", encoding="utf-8") as f:
             f.write("stop")
         r = self.run_probe("--release-dir", rel, "--current", cur,
                            "--kill-flag", flag)
@@ -335,7 +335,7 @@ class GuardSafetyTests(EnvCase):
 
     def test_invalid_current_in_deploy_context_skews(self):
         cur = os.path.join(self.tmp, "current.json")
-        with open(cur, "w") as f:
+        with open(cur, "w", encoding="utf-8") as f:
             f.write("{broken")
         os.environ["BH_CURRENT"] = cur
         self.ag.enable()
@@ -499,7 +499,7 @@ class InstallerTests(EnvCase):
         init = os.path.join(src, "__init__.py")
         content = _read(init).replace(
             '__version__ = "0.6.0rc1"', '__version__ = "%s"' % version)
-        with open(init, "w") as f:
+        with open(init, "w", encoding="utf-8") as f:
             f.write(content)
         return os.path.dirname(src)
 
@@ -550,7 +550,7 @@ class InstallerTests(EnvCase):
             if fn.endswith(".py") and fn != "lease.py":  # registry check dies
                 shutil.copy(os.path.join(BHKIT_SRC, fn), os.path.join(bad_src, fn))
         init = os.path.join(bad_src, "__init__.py")
-        with open(init, "w") as f:
+        with open(init, "w", encoding="utf-8") as f:
             f.write(_read(os.path.join(BHKIT_SRC, "__init__.py")).replace(
                 '__version__ = "0.6.0rc1"', '__version__ = "9.9.9-bad"'))
         r = self.run_install("-SourceDir", os.path.dirname(bad_src), expect=None)
@@ -565,7 +565,7 @@ class InstallerTests(EnvCase):
         cur = os.path.join(self.libdir, "current.json")
         before = _read(cur)
         # simulate a writer killed after writing a partial staged file
-        with open(cur + ".staged", "w") as f:
+        with open(cur + ".staged", "w", encoding="utf-8") as f:
             f.write('{"version": "0.0.0-corrupt", "release_')
         # readers see only the intact pointer
         r = self.run_probe("--current", cur)
@@ -671,7 +671,7 @@ class InstallerTests(EnvCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("bhkit shim", r.stderr)
         # invalid JSON -> same refusal
-        with open(cur, "w") as f:
+        with open(cur, "w", encoding="utf-8") as f:
             f.write("{oops")
         r = subprocess.run([sys.executable, "-c", code],
                            capture_output=True, text=True)
