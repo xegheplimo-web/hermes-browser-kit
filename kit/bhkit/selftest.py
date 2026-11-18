@@ -249,7 +249,24 @@ def run_selftest():
         _go(_PAGE_RERENDER)
         res = click("#rb", attempts=8, settle=0.05)
         assert res["ok"], res
-        assert _h().js("window._clicks||0") >= 1, "click never landed"
+        clicks = _h().js("window._clicks||0")
+        if clicks < 1:
+            # T-271: name selector, rect, elementFromPoint at center, attempts
+            diag = _h().js(
+                "(()=>{const e=document.getElementById('rb');"
+                "const r=e?e.getBoundingClientRect():null;"
+                "const cx=r?r.x+r.width/2:-1,cy=r?r.y+r.height/2:-1;"
+                "const h=(cx>=0&&cy>=0)?document.elementFromPoint(cx,cy):null;"
+                "const d=function(el){if(!el)return null;"
+                "let s=(el.tagName||'?').toLowerCase();"
+                "if(el.id)s+='#'+el.id;return s;};"
+                "return JSON.stringify({sel:'#rb',"
+                "rect:r?{x:r.x,y:r.y,w:r.width,h:r.height}:null,"
+                "efp_at_center:d(h),clicks:window._clicks||0});})()"
+            )
+            raise AssertionError(
+                "click never landed: selector=#rb attempts=%s via=%s "
+                "diag=%s" % (res.get("attempts"), res.get("via"), diag))
 
     def c7_click_text():
         _go(_PAGE_BUTTONS)

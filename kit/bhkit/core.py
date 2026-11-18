@@ -280,6 +280,119 @@ def _mouse_click(x, y):
         button="left", clickCount=1)
 
 
+# T-271: rerender-race hardening for coordinate clicks. press and release are
+# separate CDP round-trips (~ms apart); a DOM swap landing between them makes
+# Chrome synthesize `click` on no common ancestor — the event never fires and
+# the click is silently lost while click() still reports ok. The watch below
+# arms a capture-phase listener, then verifies a click event actually reached
+# the target's subtree; a proven miss re-resolves and retries, bounded.
+_CLICK_WATCH_JS = (
+    "if(!window.__bhKitWatch){"
+    "window.__bhKitWatch=function(ev){"
+    "if(!window.__bhKitArm)return;"
+    "if(ev.type==='mouseup')window.__bhKitUp=ev.target||null;"
+    "else if(ev.type==='click')window.__bhKitLast=ev.target||null;"
+    "};"
+    "document.addEventListener('mouseup',window.__bhKitWatch,true);"
+    "document.addEventListener('click',window.__bhKitWatch,true);}"
+)
+
+_CLICK_SETTLE = 0.3        # bounded wait for the release half to be processed
+_CLICK_MOUSE_RETRIES = 2   # re-dispatches after a proven miss (<=1s each)
+
+
+def _click_arm(spec):
+    """Re-resolve `spec`, tag the node and arm the click-watch. One eval."""
+    return _eval(
+        _CLICK_WATCH_JS +
+        "const e=bhPick(" + json.dumps(spec) + ");if(!e)return{found:false};"
+        "window.__bhKitArm=1;window.__bhKitLast=null;window.__bhKitUp=null;"
+        "window.__bhKitNode=e;return{found:true};"
+    )
+
+
+def _click_check(spec):
+    """Decisive watch read once mouseup has been seen.
+
+    `landed` = the recorded click target is the aimed node, inside it, or
+    inside the freshly re-resolved pick (covers a swap BEFORE press). A null
+    click record after mouseup means Chrome synthesized no click at all —
+    the proven mid-dispatch swap signature.
+    """
+    return _eval(
+        "const up=window.__bhKitUp||null;"
+        "if(!up)return{up:false};"
+        "window.__bhKitArm=0;"
+        "const last=window.__bhKitLast||null;"
+        "const node=window.__bhKitNode||null;"
+        "window.__bhKitLast=null;window.__bhKitUp=null;window.__bhKitNode=null;"
+        "const cur=bhPick(" + json.dumps(spec) + ");"
+        "let landed=false;"
+        "if(last){try{landed=(last===node)||(node&&node.contains(last))||"
+        "(cur&&(last===cur||cur.contains(last)));}catch(_){}}"
+        "let replaced=true;"
+        "try{replaced=!(node&&node.isConnected)||cur!==node;}catch(_){}"
+        "const d=function(el){if(!el)return null;"
+        "let s=(el.tagName||'?').toLowerCase();if(el.id)s+='#'+el.id;return s;};"
+        "let lt=null,ct=null,nt=null;"
+        "try{lt=d(last);}catch(_){}try{ct=d(cur);}catch(_){}"
+        "try{nt=d(node);}catch(_){}"
+        "return{up:true,landed:landed,replaced:replaced,last:lt,cur:ct,node:nt};"
+    )
+
+
+def _click_settled(spec, timeout=_CLICK_SETTLE):
+    """Poll the watch until the release half settles.
+
+    Returns the decisive check dict {up, landed, replaced, ...} once mouseup
+    has been seen, else None (inconclusive: eval failure, or no mouseup
+    within `timeout` — input may still be queued).
+    """
+    deadline = time.time() + timeout
+    while True:
+        try:
+            st = _click_check(spec)
+        except Exception:
+            return None
+        if not isinstance(st, dict):
+            return None
+        if st.get("up"):
+            return st
+        if time.time() >= deadline:
+            return None
+        time.sleep(0.02)
+
+
+def _mouse_click_guarded(spec, x, y):
+    """_mouse_click hardened against mid-dispatch node replacement (T-271).
+
+    Re-resolves `spec` immediately before dispatch (fresh node + watch),
+    sends press/release, then verifies the click event reached the target.
+    A proven miss re-resolves for fresh coordinates and retries — at most
+    `_CLICK_MOUSE_RETRIES` times, no sleeps, each cycle well under 1s.
+    Inconclusive checks return silently so callers keep their existing
+    settle/verify/ok semantics unchanged.
+    """
+    for _ in range(_CLICK_MOUSE_RETRIES + 1):
+        try:
+            arm = _click_arm(spec)
+        except Exception:
+            return
+        if not isinstance(arm, dict) or not arm.get("found"):
+            return
+        _mouse_click(x, y)  # CDP errors propagate to the attempt loop
+        settled = _click_settled(spec)
+        # Retry only on the proven signature: click missed AND the aimed
+        # node was actually swapped. A miss on a still-current node (page
+        # suppressing click, delegation to an ancestor) keeps old behavior.
+        if settled is None or settled.get("landed") or not settled.get("replaced"):
+            return
+        box = _rebox(spec)
+        if not isinstance(box, dict):
+            return
+        x, y = box["cx"], box["cy"]
+
+
 def _js_click(spec):
     """Synthetic activation fallback (no usable box, or covered center).
 
@@ -459,13 +572,16 @@ def click(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
     Flow per attempt: resolve -> scrollIntoView -> settle -> re-read box ->
     hit-test the box center (document.elementFromPoint, Playwright-style
     "receives events") -> real mouse press/release only when the center
-    reaches the target; a covered center first runs the §2.9 clean-point
-    scan (bounded candidates inside box ∩ viewport, ONE round-trip) and a
-    real mouse click lands on the first clean point found; only when no
-    clean point exists — or the box is zero-size — does it fall back to
-    synthetic activation (bhActivate; via="js"; covered=True whenever the
-    center was unreachable, so a covering overlay can never silently eat a
-    click meant for the target) -> settle -> verify.
+    reaches the target — each dispatch re-resolves the node and verifies
+    the click event reached the target subtree, retrying bounded on a
+    mid-dispatch node swap (T-271); a covered center first runs the §2.9
+    clean-point scan (bounded candidates inside box ∩ viewport, ONE
+    round-trip) and a real mouse click lands on the first clean point
+    found; only when no clean point exists — or the box is zero-size —
+    does it fall back to synthetic activation (bhActivate; via="js";
+    covered=True whenever the center was unreachable, so a covering
+    overlay can never silently eat a click meant for the target)
+    -> settle -> verify.
     verify=None means "box existed and click dispatched"; a JS string/callable
     is awaited via wait_until semantics inside the retry loop — VerifyFailed
     is raised only after the last attempt, TargetNotFound when resolution
@@ -507,7 +623,7 @@ def _click_impl(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
                     raise TargetNotFound(f"target vanished before click: {target!r} at {_url()}")
                 via = "js"
             elif box.get("hitOk"):
-                _mouse_click(box["cx"], box["cy"])
+                _mouse_click_guarded(spec, box["cx"], box["cy"])
                 point = {"x": box["cx"], "y": box["cy"]}
             else:
                 # Center covered by another element (§2.9): scan for a clean
@@ -517,7 +633,7 @@ def _click_impl(target, verify=None, timeout=8.0, attempts=2, settle=0.12):
                 covered = True
                 scan = _scan_clean_point(spec, box)
                 if scan.get("used"):
-                    _mouse_click(scan["px"], scan["py"])
+                    _mouse_click_guarded(spec, scan["px"], scan["py"])
                     point = {"x": scan["px"], "y": scan["py"]}
                 else:
                     if not _js_click(spec):
