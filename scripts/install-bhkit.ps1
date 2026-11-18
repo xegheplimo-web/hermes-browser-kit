@@ -450,17 +450,26 @@ function Invoke-Probe([string]$releaseDir, [string]$currentPath, [string]$label)
     Write-Host "PROBE FAIL [$label]: probe.py missing at $probe"
     return $false
   }
+  # Merge stderr and keep going: with $ErrorActionPreference='Stop', any native
+  # stderr line throws NativeCommandError whose message is only the FIRST line of
+  # the child's traceback -- which is why a CI crash printed 'Traceback (most
+  # recent call last):' and nothing else. Capture everything, then decide.
+  $prevEA = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $global:LASTEXITCODE = 0
+  $rc = -1
   try {
     $out = & $script:PyExe $probe --release-dir $releaseDir --current $currentPath 2>&1
+    $rc = $LASTEXITCODE
   } catch {
-    # native stderr under $ErrorActionPreference='Stop' throws
-    # NativeCommandError (PS 5.1): a crashed probe is a FAILED probe, not a
-    # script abort that would skip the post-flip restore.
     Write-Host "probe[$label]: probe crashed: $($_.Exception.Message)"
-    return $false
+    $out = @()
+  } finally {
+    $ErrorActionPreference = $prevEA
   }
-  foreach ($line in $out) { Write-Host "probe[$label]: $line" }
-  return ($LASTEXITCODE -eq 0)
+  foreach ($line in @($out)) { Write-Host "probe[$label]: $line" }
+  if ($rc -ne 0) { Write-Host "probe[$label]: exit code $rc" }
+  return ($rc -eq 0)
 }
 
 # NOTE: the -c payload must contain NO double-quote characters -- PowerShell
@@ -1020,6 +1029,8 @@ if (-not $PythonExe) {
   throw "no python found (set -PythonExe or BH_PYTHON) -- probe/registry steps are mandatory."
 }
 $script:PyExe = $PythonExe
+# Probe children print non-ASCII diagnostics; cp1252 stdout (CI) crashes them.
+$env:PYTHONIOENCODING = 'utf-8'
 
 $SHIM = @'
 """bhkit shim -- resolves the active release via current.json (T-219a).
