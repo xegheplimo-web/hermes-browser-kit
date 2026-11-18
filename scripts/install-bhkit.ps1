@@ -1348,8 +1348,11 @@ elseif ($Mode -eq 'MigrateLegacy') {
     Copy-PackageFiles $TargetDir (Join-Path $staging 'bhkit') $flatFiles | Out-Null
     $H2 = Get-TreeHash (Join-Path $staging 'bhkit')
     if ($H2 -ne $H) {
+      $diag = Get-TreeHashDiff $TargetDir (Join-Path $staging 'bhkit')
+      $srcN = @(Get-ChildItem -LiteralPath $TargetDir -Recurse -File).Count
+      $dstN = @(Get-ChildItem -LiteralPath (Join-Path $staging 'bhkit') -Recurse -File).Count
       Remove-Staging $staging
-      throw "staging copy drifted ($H2 != $H) -- aborting before move."
+      throw "staging copy drifted ($H2 != $H, src files=$srcN dst files=$dstN) -- aborting before move.$diag"
     }
     Invoke-FaultPoint 'migrate.after-copy'
     [System.IO.Directory]::Move($staging, $dest)
